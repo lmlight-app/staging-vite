@@ -1,6 +1,4 @@
 #!/bin/bash
-# 画像の文字認識 (OCR、Tesseract と日本語のデータ)。管理画面 > 登録管理 の「OCR」の「インストール」と同じ内容
-#   curl -fsSL https://raw.githubusercontent.com/lmlight-app/staging-vite/main/scripts/install-ocr.sh | sudo bash   (macOS は sudo なし)
 set -e
 
 SUDO=""
@@ -20,7 +18,6 @@ fi
 echo "OCR (Tesseract と日本語のデータ) をインストールします..."
 if [ "$(uname -s)" = "Darwin" ]; then
     command -v brew >/dev/null 2>&1 || { echo "[ERROR] Homebrew が見つかりません: https://brew.sh"; exit 1; }
-    # Homebrew は root で動かないので、sudo で実行された時は元の利用者で入れる
     if [ "$(id -u)" = "0" ] && [ -n "${SUDO_USER:-}" ]; then
         sudo -u "$SUDO_USER" brew install tesseract tesseract-lang
     else

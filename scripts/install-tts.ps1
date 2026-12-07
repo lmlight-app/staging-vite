@@ -1,15 +1,9 @@
-# DigitalBase - Text-to-Speech (読み上げ) Engine Installer
-# 読み上げ用の音声合成サーバーをこのサーバー機に Docker Desktop で立て、.env の TTS_* を設定する。
-#   kokoro   … Kokoro-FastAPI (OpenAI 互換 /v1/audio/speech、Apache-2.0)。多言語、日本語は女性 1 声 (jf_alpha)
-#   voicevox … VOICEVOX ENGINE (日本語特化、話者が多い)。話者ごとに利用規約 (クレジット表記等) がある
 
 param(
     [Parameter(Position=0)]
     [ValidateSet("kokoro", "voicevox")]
     [string]$Engine = "kokoro",
-    # NVIDIA GPU 版 image を使う (Docker Desktop の WSL2 GPU 対応が必要)
     [switch]$Gpu,
-    # 待ち受けポート (既定: kokoro 8880 / voicevox 50021。127.0.0.1 のみで待ち受け)
     [int]$Port = 0
 )
 
@@ -60,7 +54,6 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# 同名コンテナ (= 以前のインストール / 別エンジン) は置き換える
 $existing = docker ps -a --format "{{.Names}}" | Where-Object { $_ -eq $Container }
 if ($existing) {
     Write-Host "既存の $Container コンテナを置き換えます..."

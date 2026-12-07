@@ -1,12 +1,4 @@
 #!/bin/bash
-# DigitalBase - Text-to-Speech (読み上げ) Engine Installer
-# 読み上げ用の音声合成サーバーをこのサーバー機に立て、.env の TTS_* を設定する。
-#   kokoro   … Kokoro-FastAPI (OpenAI 互換 /v1/audio/speech、Apache-2.0)。多言語、日本語は女性 1 声 (jf_alpha)
-#              Linux + systemd + root / パスワード無し sudo なら uv で入れて db-tts.service で常駐させる。それ以外はコンテナ
-#   voicevox … VOICEVOX ENGINE (日本語特化、話者が多い)。話者ごとに利用規約 (クレジット表記等) がある。コンテナで動かす
-# DigitalBase 本体は server から http://127.0.0.1:<port> に頼むだけ (= 合成サーバーは外に公開しない)。
-#
-# 環境変数: DB_INSTALL_DIR (本体の配置先)、DB_KOKORO_VERSION (Kokoro-FastAPI の tag)
 
 set -e
 
@@ -69,7 +61,6 @@ if [ "$ENGINE" = "kokoro" ]; then
 else
     INNER_PORT=50021
     PORT="${PORT:-50021}"
-    # Podman は短い名前を非対話で解決できないので docker.io から書く
     IMAGE="docker.io/voicevox/voicevox_engine:cpu-latest"
     [ "$GPU_MODE" = true ] && IMAGE="docker.io/voicevox/voicevox_engine:nvidia-latest"
     HEALTH_PATH="/speakers"
@@ -90,7 +81,6 @@ if [ ! -d "$INSTALL_DIR" ]; then
     exit 1
 fi
 
-# ── Kokoro を uv で動かせる機か (root か パスワード無し sudo が要る: ビルドに使うパッケージと system unit のため) ──
 SUDO=""
 USE_NATIVE=false
 if [ "$ENGINE" = "kokoro" ] && [ "$(uname -s)" = "Linux" ] && command -v systemctl &> /dev/null; then
@@ -102,7 +92,6 @@ if [ "$ENGINE" = "kokoro" ] && [ "$(uname -s)" = "Linux" ] && command -v systemc
     fi
 fi
 
-# 本体の実行ユーザー (uv の環境とモデルは本体と同じユーザーのものにする)
 DB_USER="$(sed -n 's/^User=//p' /etc/systemd/system/db.service 2>/dev/null | head -1)"
 DB_USER="${DB_USER:-$(stat -c %U "$INSTALL_DIR" 2>/dev/null || id -un)}"
 DB_HOME="$(getent passwd "$DB_USER" 2>/dev/null | cut -d: -f6)"
@@ -118,7 +107,6 @@ as_db_user() {
     fi
 }
 
-# 補助サーバー画面の停止 / 起動ボタン用。install-reranker.sh / install-media.sh と同じ内容を書く
 install_sudoers_rule() {
     local sc visudo tmp u v first=1
     [ "$DB_USER" != "root" ] || return 0
@@ -155,7 +143,6 @@ install_sudoers_rule() {
     rm -f "$tmp"
 }
 
-# Kokoro のビルド (pyopenjtalk は sdist のみ) と実行に要るパッケージ。公式の Dockerfile と同じ物
 install_kokoro_packages() {
     local p
     if command -v apt-get > /dev/null 2>&1; then
@@ -163,7 +150,6 @@ install_kokoro_packages() {
         $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++ cmake make espeak-ng espeak-ng-data libsndfile1
     elif command -v dnf > /dev/null 2>&1; then
         $SUDO dnf install -y gcc-c++ cmake make
-        # espeak-ng は未知の語の読みの補助で、Python 側にも同梱がある。libsndfile も wheel に同梱。無くても止めない
         for p in espeak-ng libsndfile; do
             $SUDO dnf install -y "$p" || echo "[WARN] $p を入れられませんでした (無くても動きますが、未知の語の読みが落ちることがあります)"
         done
@@ -181,7 +167,6 @@ install_kokoro_native() {
     echo "必要なパッケージを入れます..."
     install_kokoro_packages
 
-    # 前のコンテナ / unit が同じポートを掴んでいると起動できない
     $SUDO systemctl stop "$UNIT_NAME" > /dev/null 2>&1 || true
     if command -v docker > /dev/null 2>&1; then
         docker rm -f "$CONTAINER" > /dev/null 2>&1 || $SUDO docker rm -f "$CONTAINER" > /dev/null 2>&1 || true
@@ -227,7 +212,6 @@ install_kokoro_native() {
         echo "Type=simple"
         echo "User=$DB_USER"
         echo "WorkingDirectory=$dir"
-        # SELinux は systemd がホーム配下のファイルを直接起動するのを止める (203/EXEC)。bash 経由なら通る
         if command -v selinuxenabled > /dev/null 2>&1 && selinuxenabled; then
             echo "ExecStart=/bin/bash -c \"exec $venv/bin/python -m uvicorn api.src.main:app --host 127.0.0.1 --port $PORT\""
         else
@@ -264,13 +248,11 @@ install_kokoro_native() {
     $SUDO systemctl restart "$UNIT_NAME"
     install_sudoers_rule
 
-    # 前のバージョンの環境を片付ける
     for old in "$INSTALL_DIR"/tts/kokoro-*; do
         [ "$old" = "$dir" ] || [ ! -d "$old" ] || as_db_user rm -rf "$old"
     done
 }
 
-# ── コンテナで動かす時 (RHEL の標準は Podman。Docker が無ければ Podman で動かす) ──
 if [ "$USE_NATIVE" = true ]; then
     install_kokoro_native
 elif command -v docker &> /dev/null; then
@@ -306,13 +288,11 @@ if [ "$USE_NATIVE" != true ]; then
         [ "$DOCKER" = "podman" ] && GPU_ARGS="--device nvidia.com/gpu=all"
     fi
 
-    # 同名コンテナ (= 以前のインストール / 別エンジン) は置き換える
     if $DOCKER ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
         echo "既存の ${CONTAINER} コンテナを置き換えます..."
         $DOCKER rm -f "$CONTAINER" > /dev/null
     fi
 
-    # uv で入れた Kokoro から VOICEVOX へ替える時は、前の常駐を止める
     if [ -f "$UNIT_PATH" ]; then
         sudo -n systemctl disable --now "$UNIT_NAME" > /dev/null 2>&1 || echo "[WARN] $UNIT_NAME を止められませんでした: sudo systemctl disable --now $UNIT_NAME"
     fi
@@ -337,7 +317,6 @@ for _ in $(seq 1 150); do
 done
 if [ "$READY" != true ]; then
     if [ "$USE_NATIVE" = true ]; then
-        # 動かない unit を再起動で回し続けない
         $SUDO systemctl disable --now "$UNIT_NAME" > /dev/null 2>&1 || true
         echo "[ERROR] ${HEALTH_PATH} が応答しません。ログを確認してください: journalctl -u $UNIT_NAME -n 50"
     else
@@ -347,14 +326,12 @@ if [ "$READY" != true ]; then
 fi
 echo "[OK] 読み上げエンジンが応答しました"
 
-# Podman はデーモンが無く、--restart だけでは機の再起動後に戻らない
 if [ "$USE_NATIVE" != true ] && [ "$DOCKER" = "podman" ]; then
     if ! { loginctl enable-linger "$(id -un)" && systemctl --user enable podman-restart.service; } > /dev/null 2>&1; then
         echo "[WARN] 機の再起動後の自動起動を設定できませんでした。再起動後は podman start ${CONTAINER} で起動してください"
     fi
 fi
 
-# ── .env (printf 使用: echo >> は past incident のため禁止) ──
 set_env() {
     local key="$1" value="$2"
     touch "$ENV_FILE"
@@ -362,7 +339,6 @@ set_env() {
         sed -i.bak "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
         rm -f "${ENV_FILE}.bak"
     else
-        # 末尾に改行が無い .env に追記すると前の行と連結する → 先に改行を補う
         [ -z "$(tail -c1 "$ENV_FILE")" ] || printf '\n' >> "$ENV_FILE"
         printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
     fi
@@ -379,7 +355,6 @@ else
 fi
 set_env TTS_BASE_URL "$BASE_URL"
 set_env TTS_API_KEY ""
-# root で実行すると sed -i で .env の所有者が root に替わり、本体が読めなくなる
 if [ "$(id -u)" -eq 0 ] && [ "$DB_USER" != "root" ]; then
     chown "$DB_USER" "$ENV_FILE"
 fi

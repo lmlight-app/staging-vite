@@ -1,11 +1,4 @@
 #!/bin/bash
-# DigitalBase - Web Search (SearXNG) Installer
-# チャットの Web 検索に使うメタ検索エンジン SearXNG をこのサーバー機に立て、.env の WEB_SEARCH_* を設定する。
-#   キー不要。Google・Bing・Brave などの結果をまとめて返す (AGPL-3.0)。
-#   Linux + systemd + root / パスワード無し sudo なら uv で入れて db-websearch.service で常駐させる。それ以外はコンテナ
-# DigitalBase 本体は server から http://127.0.0.1:<port> に頼むだけ (= 検索サーバーは外に公開しない)。
-#
-# 環境変数: DB_INSTALL_DIR (本体の配置先)、DB_SEARXNG_VERSION (SearXNG の commit。リリースの tag が無いので commit で固定する)
 
 set -e
 
@@ -66,7 +59,6 @@ if [ ! -d "$INSTALL_DIR" ]; then
     exit 1
 fi
 
-# ── uv で動かせる機か (root か パスワード無し sudo が要る: system unit のため) ──
 SUDO=""
 USE_NATIVE=false
 if [ "$(uname -s)" = "Linux" ] && command -v systemctl &> /dev/null; then
@@ -78,7 +70,6 @@ if [ "$(uname -s)" = "Linux" ] && command -v systemctl &> /dev/null; then
     fi
 fi
 
-# 本体の実行ユーザー (uv の環境と設定は本体と同じユーザーのものにする)
 DB_USER="$(sed -n 's/^User=//p' /etc/systemd/system/db.service 2>/dev/null | head -1)"
 DB_USER="${DB_USER:-$(stat -c %U "$INSTALL_DIR" 2>/dev/null || id -un)}"
 DB_HOME="$(getent passwd "$DB_USER" 2>/dev/null | cut -d: -f6)"
@@ -94,8 +85,6 @@ as_db_user() {
     fi
 }
 
-# ── 設定 (入れ直しでも secret_key は替えない) ──
-# limiter は公開サーバー向けのボット避け。本体だけが 127.0.0.1 から頼むので切る。本体は format=json で頼む
 write_settings() {
     local secret
     as_db_user mkdir -p "$CONF_DIR"
@@ -125,7 +114,6 @@ install_native() {
     short="${SEARXNG_VERSION:0:9}"
     dir="$CONF_DIR/searxng-$short"
 
-    # 前のコンテナ / unit が同じポートを掴んでいると起動できない
     $SUDO systemctl stop "$UNIT_NAME" > /dev/null 2>&1 || true
     if command -v docker > /dev/null 2>&1; then
         docker rm -f "$CONTAINER" > /dev/null 2>&1 || $SUDO docker rm -f "$CONTAINER" > /dev/null 2>&1 || true
@@ -148,7 +136,6 @@ install_native() {
     as_db_user rm -rf "$dir"
     as_db_user mkdir -p "$dir"
     curl -fsSL "https://github.com/searxng/searxng/archive/${SEARXNG_VERSION}.tar.gz" | as_db_user tar xz -C "$dir" --strip-components=1
-    # git の外では版を git から読めないので、公式の配布物と同じく固定の版を書いておく
     printf '%s\n' \
         "VERSION_STRING = \"${short}\"" \
         "VERSION_TAG = \"${short}\"" \
@@ -175,7 +162,6 @@ install_native() {
         echo "Type=simple"
         echo "User=$DB_USER"
         echo "WorkingDirectory=$dir"
-        # SELinux は systemd がホーム配下のファイルを直接起動するのを止める (203/EXEC)。bash 経由なら通る
         if command -v selinuxenabled > /dev/null 2>&1 && selinuxenabled; then
             echo "ExecStart=/bin/bash -c \"exec $venv/bin/granian searx.webapp:app\""
         else
@@ -201,7 +187,6 @@ install_native() {
     $SUDO systemctl enable "$UNIT_NAME" > /dev/null
     $SUDO systemctl restart "$UNIT_NAME"
 
-    # 前のバージョンの環境を片付ける
     for old in "$CONF_DIR"/searxng-*; do
         [ "$old" = "$dir" ] || [ ! -d "$old" ] || as_db_user rm -rf "$old"
     done
@@ -209,7 +194,6 @@ install_native() {
 
 write_settings
 
-# ── コンテナで動かす時 (RHEL の標準は Podman。Docker が無ければ Podman で動かす) ──
 if [ "$USE_NATIVE" = true ]; then
     install_native
 elif command -v docker &> /dev/null; then
@@ -244,7 +228,6 @@ if [ "$USE_NATIVE" != true ]; then
     fi
 
     echo "image を取得中..."
-    # Docker Hub への接続は IPv6 で一度失敗することがあるので数回試す
     for attempt in 1 2 3; do
         if $DOCKER pull "$IMAGE"; then break; fi
         [ "$attempt" -lt 3 ] || { echo "[ERROR] image を取得できませんでした: $IMAGE"; exit 1; }
@@ -252,7 +235,6 @@ if [ "$USE_NATIVE" != true ]; then
     done
 
     echo "コンテナを起動中..."
-    # 設定はコンテナの中の利用者 (uid 977) が読むので、読めるようにしておく
     chmod 644 "$CONF_DIR/settings.yml"
     $DOCKER run -d --name "$CONTAINER" --restart unless-stopped \
         -p "127.0.0.1:${PORT}:8080" \
@@ -271,7 +253,6 @@ for _ in $(seq 1 60); do
 done
 if [ "$READY" != true ]; then
     if [ "$USE_NATIVE" = true ]; then
-        # 動かない unit を再起動で回し続けない
         $SUDO systemctl disable --now "$UNIT_NAME" > /dev/null 2>&1 || true
         echo "[ERROR] SearXNG が応答しません。ログを確認してください: journalctl -u $UNIT_NAME -n 50"
     else
@@ -284,14 +265,12 @@ if ! curl -fsS "${BASE_URL}/search?q=test&format=json" > /dev/null 2>&1; then
 fi
 echo "[OK] SearXNG が応答しました"
 
-# Podman はデーモンが無く、--restart だけでは機の再起動後に戻らない
 if [ "$USE_NATIVE" != true ] && [ "$DOCKER" = "podman" ]; then
     if ! { loginctl enable-linger "$(id -un)" && systemctl --user enable podman-restart.service; } > /dev/null 2>&1; then
         echo "[WARN] 機の再起動後の自動起動を設定できませんでした。再起動後は podman start ${CONTAINER} で起動してください"
     fi
 fi
 
-# ── .env (printf 使用: echo >> は past incident のため禁止) ──
 set_env() {
     local key="$1" value="$2"
     touch "$ENV_FILE"
@@ -299,7 +278,6 @@ set_env() {
         sed -i.bak "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
         rm -f "${ENV_FILE}.bak"
     else
-        # 末尾に改行が無い .env に追記すると前の行と連結する → 先に改行を補う
         [ -z "$(tail -c1 "$ENV_FILE")" ] || printf '\n' >> "$ENV_FILE"
         printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
     fi
@@ -307,7 +285,6 @@ set_env() {
 }
 set_env WEB_SEARCH_ENGINE searxng
 set_env WEB_SEARCH_SEARXNG_URL "$BASE_URL"
-# root で実行すると sed -i で .env の所有者が root に替わり、本体が読めなくなる
 if [ "$(id -u)" -eq 0 ] && [ "$DB_USER" != "root" ]; then
     chown "$DB_USER" "$ENV_FILE"
 fi

@@ -1,6 +1,3 @@
-#   irm https://raw.githubusercontent.com/lmlight-app/staging-vite/main/scripts/install-ocr.ps1 | iex
-# OCR for images (Tesseract and the Japanese data). Same as "Install" of OCR in Admin > License.
-# Tesseract comes from winget (UB-Mannheim). The language data goes into the DigitalBase folder (tessdata), which needs no administrator.
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 

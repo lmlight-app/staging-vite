@@ -1,14 +1,4 @@
 #!/bin/bash
-# AI Server - Reranker Installer
-#
-# 使い方:
-#   install-reranker.sh [HF モデル]   (既定 BAAI/bge-reranker-v2-m3)
-#   install-reranker.sh --remove      (db-reranker.service を停止・削除し、RERANK_ENABLED=false に戻す)
-#
-# 環境変数: DB_INSTALL_DIR (本体の配置先、既定は db.service の WorkingDirectory、無ければ ~/.local/db)
-#           DB_RERANK_PORT (8010), DB_RERANK_GPU_FRACTION (0.10), DB_RERANK_GPU (CUDA_VISIBLE_DEVICES)
-#           DB_SERVICE_USER (unit の User=、既定は db.service の User=)
-#           HF_HOME (モデルの置き場。既定は .env の HF_HOME、無ければ <db ユーザーの HOME>/.cache/huggingface)
 
 set -e
 
@@ -33,14 +23,12 @@ case "${1:-}" in
 esac
 [ $# -le 1 ] || { echo "[ERROR] 引数が多すぎます: $2"; echo ""; show_usage; exit 1; }
 
-# ── 本体 (db.service) の実行ユーザーと配置先 ──
 DB_UNIT_FILE="/etc/systemd/system/db.service"
 db_unit_get() { [ -f "$DB_UNIT_FILE" ] && sed -n "s/^$1=//p" "$DB_UNIT_FILE" | head -1; }
 
 INSTALL_DIR="${DB_INSTALL_DIR:-$(db_unit_get WorkingDirectory || true)}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/db}"
 ENV_FILE="$INSTALL_DIR/.env"
-# vLLM の環境: 管理画面・db engine install で入れた物は <install dir>/vllm/venv (2026-11-23 から)。それ以前の機は <install dir>/venv
 VENV="$INSTALL_DIR/vllm/venv"
 [ -x "$VENV/bin/vllm" ] || [ ! -x "$INSTALL_DIR/venv/bin/vllm" ] || VENV="$INSTALL_DIR/venv"
 MODEL="${1:-BAAI/bge-reranker-v2-m3}"
@@ -66,7 +54,6 @@ DB_USER="$(resolve_db_user)"
 DB_HOME="$(getent passwd "$DB_USER" 2>/dev/null | cut -d: -f6)"
 DB_HOME="${DB_HOME:-$HOME}"
 
-# ── 特権: root か sudo (パスワード無し)。無ければ user unit として自分で動かす (管理画面からは操作できない) ──
 HAVE_ROOT=1
 if [ "$(id -u)" -eq 0 ]; then
     SUDO=""
@@ -79,8 +66,6 @@ else
     DB_HOME="$HOME"
 fi
 
-# 本体の実行ユーザーとしてコマンドを実行する (uv / HF のキャッシュを service と同じ場所に置くため)。
-# 秘密 (HF_TOKEN) は引数の env K=V だと ps に見えるので、export した環境を引き継ぐ (runuser は引き継ぐ、sudo は --preserve-env)
 as_db_user() {
     if [ "$(id -un)" = "$DB_USER" ]; then
         env HOME="$DB_HOME" "$@"
@@ -91,7 +76,6 @@ as_db_user() {
     fi
 }
 
-# ── .env: 所有者・権限を変えないよう、既存ファイルに上書き (tee / cat >) で書く。読めなければ sudo で読む ──
 env_cat() { if [ -r "$ENV_FILE" ]; then cat "$ENV_FILE"; else $SUDO cat "$ENV_FILE"; fi; }
 env_write() { if [ -w "$ENV_FILE" ]; then cat > "$ENV_FILE"; else $SUDO tee "$ENV_FILE" >/dev/null; fi; }
 env_get() { [ -f "$ENV_FILE" ] && env_cat | sed -n "s/^$1=//p" | tail -1 | sed -e 's/^["'"'"']//' -e 's/["'"'"']$//'; }
@@ -104,7 +88,6 @@ set_env() {
         env_cat | sed "s|^${key}=.*|${key}=${esc}|" > "$tmp"
     else
         env_cat > "$tmp"
-        # 末尾に改行が無い .env に追記すると前の行と連結するので、先に改行を補う
         [ -z "$(tail -c1 "$tmp")" ] || printf '\n' >> "$tmp"
         printf '%s=%s\n' "$key" "$value" >> "$tmp"
     fi
@@ -122,9 +105,6 @@ unset_env() {
     echo ".envから削除: ${key}"
 }
 
-# ── sudoers: 本体の実行ユーザーが補助サーバーの unit だけを sudo (パスワード無し) で操作できるようにする ──
-# 全 unit を常に列挙するので、どのインストーラーが書いても同じ内容になる。
-# systemctl は実体のパス (readlink -f) で書く (= 製品も realpath で呼ぶ。merged-usr では /usr/bin/systemctl)
 SUDOERS_FILE="/etc/sudoers.d/digitalbase-units"
 OLD_POLKIT_RULE="/etc/polkit-1/rules.d/50-digitalbase-units.rules"
 systemctl_path() {
@@ -165,7 +145,6 @@ install_sudoers_rule() {
     tmp="$(mktemp)"
     sudoers_content "$user" "$(systemctl_path)" > "$tmp"
     chmod 0440 "$tmp"
-    # -f 付きの visudo -c は所有者・権限を見ない (構文だけ) ので、一般ユーザーの一時ファイルでも検証できる
     if ! "$visudo" -cf "$tmp" >/dev/null; then
         rm -f "$tmp"
         echo "[WARN] sudoers の検証 (visudo -cf) に失敗したため配置しませんでした。管理画面の停止 / 起動ボタンは使えません。"
@@ -176,7 +155,6 @@ install_sudoers_rule() {
     else
         $SUDO test -d /etc/sudoers.d || $SUDO install -d -m 755 /etc/sudoers.d
         $SUDO install -o root -g root -m 0440 "$tmp" "$SUDOERS_FILE"
-        # 全体 (sudoers + includedir) で読めることを確認。壊れていたら置いたものを外す
         if ! $SUDO "$visudo" -c >/dev/null 2>&1; then
             $SUDO rm -f "$SUDOERS_FILE"
             rm -f "$tmp"
@@ -186,7 +164,6 @@ install_sudoers_rule() {
         echo "[OK] sudoers を配置: $SUDOERS_FILE (${user} に db-* 補助サーバーの start / stop / restart / enable / disable を許可)"
     fi
     rm -f "$tmp"
-    # /etc/sudoers に @includedir が無いと置いても効かないので、実際に許可されているか見る
     if ! $SUDO sudo -l -U "$user" 2>/dev/null | grep -q "db-media-image.service"; then
         echo "[WARN] $SUDOERS_FILE が sudo に読まれていません (/etc/sudoers に '@includedir /etc/sudoers.d' が無い可能性)。"
         echo "   管理画面の停止 / 起動ボタンは使えません。"
@@ -210,9 +187,6 @@ if ! printf '%s' "$PORT" | grep -Eq '^[0-9]+$' || [ "$PORT" -lt 1 ] || [ "$PORT"
     echo "[ERROR] DB_RERANK_PORT は 1〜65535 の数値で指定してください"; exit 1
 fi
 
-# ════════════════════════════════════════════
-#  --remove
-# ════════════════════════════════════════════
 if [ "$REMOVE" -eq 1 ]; then
     echo "=============================================="
     echo " Reranker を削除 ($UNIT_NAME)"
@@ -272,7 +246,6 @@ HF_HOME_VAL="${HF_HOME_VAL:-$DB_HOME/.cache/huggingface}"
 HF_TOKEN="${HF_TOKEN:-$(env_get HF_TOKEN || true)}"
 [ -z "$HF_TOKEN" ] || export HF_TOKEN
 
-# ── 途中で失敗したら、止めた既存 unit を戻す ──
 STOPPED_EXISTING=0
 INSTALLED=0
 UNIT_TMP=""
@@ -286,7 +259,6 @@ on_exit() {
 }
 trap on_exit EXIT
 
-# ── 既存の同じ unit は入れ替え (ポート確認の前に止める) ──
 if [ "$HAVE_ROOT" -eq 1 ] && [ -f "$UNIT_PATH" ] && $SUDO systemctl is-active --quiet "$UNIT_NAME"; then
     echo "既存の $UNIT_NAME を停止して入れ替えます"
     $SUDO systemctl stop "$UNIT_NAME"
@@ -300,7 +272,6 @@ if port_in_use "$PORT"; then
     exit 1
 fi
 
-# ── モデルの事前ダウンロード (service と同じユーザー・同じ HF_HOME に置く) ──
 echo "モデルをダウンロード中: $MODEL (HF_HOME=$HF_HOME_VAL)"
 as_db_user HF_HOME="$HF_HOME_VAL" HF_HUB_DISABLE_PROGRESS_BARS=1 "$VENV/bin/python" - "$MODEL" <<'PY' || echo "[WARN] 事前ダウンロードに失敗しました (service の起動時に再取得します)"
 import sys
@@ -310,7 +281,6 @@ print("model downloaded")
 PY
 
 SERVE_CMD="$VENV/bin/vllm serve $MODEL --host 127.0.0.1 --port $PORT --gpu-memory-utilization $GPU_FRACTION"
-# SELinux は systemd がホーム配下のファイルを直接起動するのを止める (203/EXEC)。bash 経由なら通る
 if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
     SERVE_CMD="/bin/bash -c \"exec $SERVE_CMD\""
 fi

@@ -1,14 +1,3 @@
-# DigitalBase - カスタム MCP ランタイム インストーラー (Windows)
-#
-# ユーザーが Python (fastmcp) で書いた MCP server を本体が別プロセスとして起動するための土台を入れる:
-#   uv (Python パッケージ管理) → Python (uv 管理) → 配置先ディレクトリ → .env の設定
-# server ごとの venv は本体が保存時に作るので、このスクリプトは 1 回だけ実行すればよい。
-#
-# 使い方:
-#   irm https://raw.githubusercontent.com/lmlight-app/staging-vite/main/scripts/install-mcp.ps1 | iex
-#   & ([scriptblock]::Create((irm .../install-mcp.ps1))) -PythonVersion 3.13 -McpDir "D:\db\mcp"
-#
-# 環境変数: DB_INSTALL_DIR (本体の配置先、既定 %LOCALAPPDATA%\db)、MCP_PYTHON_VER (既定 3.13)
 
 param(
     [string]$PythonVersion = $(if ($env:MCP_PYTHON_VER) { $env:MCP_PYTHON_VER } else { "3.13" }),
@@ -37,7 +26,6 @@ if (-not (Test-Path $InstallDir)) {
     Fail "$InstallDir が見つかりません。先に本体 (install-windows.ps1) を導入してください"
 }
 
-# ── uv (= astral.sh の PowerShell installer。%USERPROFILE%\.local\bin に入る) ──
 $UvBin = "$env:USERPROFILE\.local\bin"
 if (-not (Get-Command uv -ErrorAction SilentlyContinue) -and -not (Test-Path "$UvBin\uv.exe")) {
     Write-Host "Installing uv..."
@@ -55,13 +43,11 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 Write-Ok ("uv " + ((uv --version) -split ' ')[1])
 
-# ── Python (= uv 管理。system python には触らない) ──
 Write-Host "Ensuring Python $PythonVersion (uv managed)..."
 & uv python install $PythonVersion 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail "Python $PythonVersion の取得に失敗しました (閉域網なら uv python install を手動で)" }
 Write-Ok "Python $PythonVersion"
 
-# ── 配置先 ──
 New-Item -ItemType Directory -Force -Path $McpDir | Out-Null
 try {
     $probe = Join-Path $McpDir ".write-test"
@@ -72,7 +58,6 @@ try {
 }
 Write-Ok $McpDir
 
-# ── 初回保存を速くするため fastmcp の wheel を uv cache に載せておく (任意) ──
 if (-not $NoPrewarm) {
     Write-Host "Pre-fetching fastmcp into uv cache (optional)..."
     $TmpVenv = Join-Path $McpDir ".prewarm"
@@ -87,7 +72,6 @@ if (-not $NoPrewarm) {
     if (Test-Path $TmpVenv) { Remove-Item -Recurse -Force $TmpVenv }
 }
 
-# ── .env へ設定を追記 (既存キーは置換、無ければ追記。他の行は触らない) ──
 if (-not (Test-Path $EnvFile)) { New-Item -ItemType File -Force -Path $EnvFile | Out-Null }
 function Set-EnvLine {
     param($key, $value)

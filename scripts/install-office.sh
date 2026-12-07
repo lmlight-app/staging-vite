@@ -1,7 +1,6 @@
 #!/bin/bash
 set -e
 
-# 本体が自動で探す場所。sudo env DB_INSTALL_DIR=... で実行されても本体の配置先に置く
 TOOLS_DIR="${DB_INSTALL_DIR:-${HOME}/.local/db}/tools"
 APPIMAGE_URL="https://appimages.libreitalia.org/LibreOffice-still.basic-x86_64.AppImage"
 
@@ -62,7 +61,6 @@ install_package() {
     fi
 }
 
-# RHEL 10 は LibreOffice の RPM を配布しない (Rocky / Alma 10 も同じ想定)。公式の AppImage を展開して tools に置く
 install_appimage() {
     case "$(uname -m)" in
         x86_64|amd64) ;;
@@ -75,7 +73,6 @@ install_appimage() {
     rm -rf "$TOOLS_DIR/squashfs-root"
     (cd "$TOOLS_DIR" && ./LibreOffice.AppImage --appimage-extract >/dev/null)
     rm -f "$TOOLS_DIR/LibreOffice.AppImage"
-    # AppRun は新しいプロファイルの初回に rc=81 (再起動の要求) で何もせず終わる。本体は変換ごとに新しいプロファイルを使うので、再起動を処理する program/soffice を呼ぶ
     program="$(ls -d "$TOOLS_DIR"/squashfs-root/opt/libreoffice*/program 2>/dev/null | head -1)"
     [ -x "$program/soffice" ] || { echo "[ERROR] AppImage の中に soffice が見つかりません"; exit 1; }
     printf '#!/bin/sh\nexec "%s/soffice" "$@"\n' "$program" > "$TOOLS_DIR/soffice"
@@ -83,7 +80,6 @@ install_appimage() {
     if [ "$(id -u)" = "0" ] && [ -n "${SUDO_USER:-}" ]; then
         chown -R "$SUDO_USER" "$TOOLS_DIR"
     fi
-    # --version は通っても変換できないことがあるので、本体と同じ呼び方で確かめる
     check="$(mktemp -d)"
     printf 'DigitalBase\n' > "$check/check.txt"
     "$TOOLS_DIR/soffice" --headless --norestore "-env:UserInstallation=file://$check/profile" --convert-to pdf --outdir "$check" "$check/check.txt" > /dev/null 2>&1 || true

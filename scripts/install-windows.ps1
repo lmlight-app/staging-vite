@@ -1,7 +1,4 @@
 
-# DigitalBase installer for Windows (run as a normal user; the bundled PostgreSQL goes into the install folder)
-#   irm https://raw.githubusercontent.com/lmlight-app/staging-vite/main/scripts/install-windows.ps1 | iex
-# Downloads the binary and hands over to `api.exe setup` (the same installer as Linux: database, .env, db command; Windows runs while `db start` is open, like macOS)
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
@@ -10,10 +7,8 @@ $VERSION_BASE_URL="https://github.com/lmlight-app/dist_vite/releases/download/"
 $DB_VERSION = if ($env:DB_VERSION) { $env:DB_VERSION } else { "latest" }
 $INSTALL_DIR = if ($env:DB_INSTALL_DIR) { $env:DB_INSTALL_DIR } else { "$env:LOCALAPPDATA\db" }
 $ARCH = if ($env:DB_ARCH) { $env:DB_ARCH } elseif ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
-# Windows を api.exe setup で入れられるのはこのバージョンから
 $MIN_SETUP_VERSION = "26.11.231"
 
-# irm | iex で動かすと exit は PowerShell の窓ごと閉じて、最後のログが読めない。途中の失敗は throw で最後まで戻し、exit はファイルで動かした時だけにする
 function Fail([string]$Message) { Write-Host "[ERROR] $Message" -ForegroundColor Red; throw "DB_INSTALL_FAILED" }
 
 function Get-ReleaseTag([string]$Version) {
@@ -79,7 +74,6 @@ try {
     $env:DB_INSTALL_DIR = $INSTALL_DIR
     Push-Location $INSTALL_DIR
     try {
-        # PowerShell 5.1 は空の引数を外のプログラムに渡さないので、最新 (バージョンが空) の時は --product-version を付けない (本体が自分のバージョンを使う)
         $setupArgs = @("setup", "--binary", $bin)
         if ($TARGET_VERSION) { $setupArgs += @("--product-version", $TARGET_VERSION) }
         & $bin @setupArgs

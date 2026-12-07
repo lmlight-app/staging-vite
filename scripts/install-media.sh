@@ -1,20 +1,4 @@
 #!/bin/bash
-# DigitalBase - 画像 / 動画生成サーバー インストーラー (vLLM-Omni、Linux + systemd のみ)
-#
-# vLLM-Omni を uvx で起動する systemd unit (db-media-image / db-media-video) を登録する。
-# 本体の venv には何も入れない (uvx が専用の環境を作る)。
-#
-# 使い方:
-#   curl -fsSL https://pub-a2cab4360f1748cab5ae1c0f12cddc0a.r2.dev/vite-scripts/install-media.sh | bash -s -- --image Tongyi-MAI/Z-Image-Turbo
-#   curl -fsSL .../install-media.sh | bash -s -- --video Wan-AI/Wan2.1-T2V-1.3B-Diffusers --gpu 1
-#   curl -fsSL .../install-media.sh | bash -s -- --remove image
-#
-# 起動オプション (FP8・CPU 退避・VAE 分割) はモデルの大きさと GPU メモリから自動で決める。
-#
-# 環境変数: DB_INSTALL_DIR (本体の配置先、既定は db.service の WorkingDirectory、無ければ ~/.local/db)
-#           DB_SERVICE_USER (unit の User=、既定は db.service の User=)
-#           HF_HOME (モデルの置き場。既定は .env の HF_HOME、無ければ <db ユーザーの HOME>/.cache/huggingface)
-#           HF_TOKEN (gated モデルの取得に使う。既定は .env の HF_TOKEN)
 
 set -e
 
@@ -109,7 +93,6 @@ if [ "$DRY_RUN" -eq 0 ]; then
     fi
 fi
 
-# ── 特権: root か sudo (パスワード無し) が必要 (system unit と sudoers を置くため) ──
 if [ "$(id -u)" -eq 0 ]; then
     SUDO=""
 elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
@@ -122,7 +105,6 @@ else
     exit 1
 fi
 
-# ── 本体 (db.service) の実行ユーザーと配置先 ──
 DB_UNIT_FILE="/etc/systemd/system/db.service"
 db_unit_get() { [ -f "$DB_UNIT_FILE" ] && sed -n "s/^$1=//p" "$DB_UNIT_FILE" | head -1; }
 
@@ -146,8 +128,6 @@ DB_USER="$(resolve_db_user)"
 DB_HOME="$(getent passwd "$DB_USER" 2>/dev/null | cut -d: -f6)"
 DB_HOME="${DB_HOME:-$HOME}"
 
-# 本体の実行ユーザーとしてコマンドを実行する (uv / HF のキャッシュを service と同じ場所に置くため)。
-# 秘密 (HF_TOKEN) は引数の env K=V だと ps に見えるので、export した環境を引き継ぐ (runuser は引き継ぐ、sudo は --preserve-env)
 as_db_user() {
     if [ "$(id -un)" = "$DB_USER" ]; then
         env HOME="$DB_HOME" "$@"
@@ -158,7 +138,6 @@ as_db_user() {
     fi
 }
 
-# ── .env: 所有者・権限を変えないよう、既存ファイルに上書き (tee / cat >) で書く。読めなければ sudo で読む ──
 env_cat() { if [ -r "$ENV_FILE" ]; then cat "$ENV_FILE"; else $SUDO cat "$ENV_FILE"; fi; }
 env_write() { if [ -w "$ENV_FILE" ]; then cat > "$ENV_FILE"; else $SUDO tee "$ENV_FILE" >/dev/null; fi; }
 env_get() { [ -f "$ENV_FILE" ] && env_cat | sed -n "s/^$1=//p" | tail -1 | sed -e 's/^["'"'"']//' -e 's/["'"'"']$//'; }
@@ -171,7 +150,6 @@ set_env() {
         env_cat | sed "s|^${key}=.*|${key}=${esc}|" > "$tmp"
     else
         env_cat > "$tmp"
-        # 末尾に改行が無い .env に追記すると前の行と連結するので、先に改行を補う
         [ -z "$(tail -c1 "$tmp")" ] || printf '\n' >> "$tmp"
         printf '%s=%s\n' "$key" "$value" >> "$tmp"
     fi
@@ -189,9 +167,6 @@ unset_env() {
     echo ".envから削除: ${key}"
 }
 
-# ── sudoers: 本体の実行ユーザーが補助サーバーの unit だけを sudo (パスワード無し) で操作できるようにする ──
-# 全 unit を常に列挙するので、どのインストーラーが書いても同じ内容になる。
-# systemctl は実体のパス (readlink -f) で書く (= 製品も realpath で呼ぶ。merged-usr では /usr/bin/systemctl)
 SUDOERS_FILE="/etc/sudoers.d/digitalbase-units"
 OLD_POLKIT_RULE="/etc/polkit-1/rules.d/50-digitalbase-units.rules"
 systemctl_path() {
@@ -232,7 +207,6 @@ install_sudoers_rule() {
     tmp="$(mktemp)"
     sudoers_content "$user" "$(systemctl_path)" > "$tmp"
     chmod 0440 "$tmp"
-    # -f 付きの visudo -c は所有者・権限を見ない (構文だけ) ので、一般ユーザーの一時ファイルでも検証できる
     if ! "$visudo" -cf "$tmp" >/dev/null; then
         rm -f "$tmp"
         echo "[WARN] sudoers の検証 (visudo -cf) に失敗したため配置しませんでした。管理画面の停止 / 起動ボタンは使えません。"
@@ -243,7 +217,6 @@ install_sudoers_rule() {
     else
         $SUDO test -d /etc/sudoers.d || $SUDO install -d -m 755 /etc/sudoers.d
         $SUDO install -o root -g root -m 0440 "$tmp" "$SUDOERS_FILE"
-        # 全体 (sudoers + includedir) で読めることを確認。壊れていたら置いたものを外す
         if ! $SUDO "$visudo" -c >/dev/null 2>&1; then
             $SUDO rm -f "$SUDOERS_FILE"
             rm -f "$tmp"
@@ -253,7 +226,6 @@ install_sudoers_rule() {
         echo "[OK] sudoers を配置: $SUDOERS_FILE (${user} に db-* 補助サーバーの start / stop / restart / enable / disable を許可)"
     fi
     rm -f "$tmp"
-    # /etc/sudoers に @includedir が無いと置いても効かないので、実際に許可されているか見る
     if ! $SUDO sudo -l -U "$user" 2>/dev/null | grep -q "db-media-image.service"; then
         echo "[WARN] $SUDOERS_FILE が sudo に読まれていません (/etc/sudoers に '@includedir /etc/sudoers.d' が無い可能性)。"
         echo "   管理画面の停止 / 起動ボタンは使えません。"
@@ -277,9 +249,6 @@ if ! printf '%s' "$PORT" | grep -Eq '^[0-9]+$' || [ "$PORT" -lt 1 ] || [ "$PORT"
     echo "[ERROR] --port は 1〜65535 の数値で指定してください"; exit 1
 fi
 
-# ════════════════════════════════════════════
-#  --remove
-# ════════════════════════════════════════════
 if [ -n "$REMOVE" ]; then
     echo "=============================================="
     echo " ${LABEL}サーバーを削除 ($UNIT_NAME)"
@@ -309,9 +278,6 @@ if [ -n "$REMOVE" ]; then
     exit 0
 fi
 
-# ════════════════════════════════════════════
-#  install
-# ════════════════════════════════════════════
 echo "=============================================="
 echo " ${LABEL}サーバー (vLLM-Omni) をインストール"
 echo "   model: $MODEL"
@@ -324,7 +290,6 @@ if [ "$DRY_RUN" -eq 0 ] && [ ! -d "$INSTALL_DIR" ]; then
     exit 1
 fi
 
-# ── vllm / vllm-omni のバージョン (vllm-omni は vllm と major.minor を揃える必要がある) ──
 if [ -z "$VERSION" ]; then
     if [ -x "$VENV/bin/python" ]; then
         VERSION="$("$VENV/bin/python" -c 'from importlib.metadata import version; print(version("vllm"))' 2>/dev/null || true)"
@@ -342,7 +307,6 @@ if [ -z "$VERSION" ]; then
 fi
 OMNI_VERSION="${OMNI_VERSION:-$VERSION}"
 
-# ── uv / uvx (本体の実行ユーザーの ~/.local/bin) ──
 UVX=""
 for c in "$DB_HOME/.local/bin/uvx" "$HOME/.local/bin/uvx" "$(command -v uvx 2>/dev/null || true)"; do
     [ -n "$c" ] && [ -x "$c" ] && { UVX="$c"; break; }
@@ -365,13 +329,10 @@ UV_CACHE="$INSTALL_DIR/.cache/media-uv"
 HF_TOKEN="${HF_TOKEN:-$(env_get HF_TOKEN || true)}"
 [ -z "$HF_TOKEN" ] || export HF_TOKEN
 
-# バージョンを == で固定しても uvx は毎回 index に問い合わせる (ネットが無いと起動できない) ので、unit は --offline で
-# 起動し、環境はこのインストーラーが同じ引数で先に作っておく (下の「事前準備」)
 UVX_ARGS=(--python 3.12 --from "vllm-omni==$OMNI_VERSION" --with "vllm==$VERSION")
 
 unit_content() {
     local serve="$UVX --offline ${UVX_ARGS[*]} vllm-omni serve $MODEL --omni --host 127.0.0.1 --port $PORT${SERVE_ARGS:+ $SERVE_ARGS}"
-    # SELinux は systemd がホーム配下のファイルを直接起動するのを止める (203/EXEC)。bash 経由なら通る
     if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
         serve="/bin/bash -c \"exec $serve\""
     fi
@@ -412,7 +373,6 @@ if [ "$DRY_RUN" -eq 1 ]; then
     exit 0
 fi
 
-# ── 途中で失敗したら、止めた既存 unit を戻す ──
 STOPPED_EXISTING=0
 INSTALLED=0
 UNIT_TMP=""
@@ -426,7 +386,6 @@ on_exit() {
 }
 trap on_exit EXIT
 
-# ── 既存の同じ unit は入れ替え (ポート確認の前に止める) ──
 if [ -f "$UNIT_PATH" ] && $SUDO systemctl is-active --quiet "$UNIT_NAME"; then
     echo "既存の $UNIT_NAME を停止して入れ替えます"
     $SUDO systemctl stop "$UNIT_NAME"
@@ -439,7 +398,6 @@ if port_in_use "$PORT"; then
     exit 1
 fi
 
-# ── GPU の案内 ──
 GPU_COUNT=0
 command -v nvidia-smi >/dev/null 2>&1 && GPU_COUNT="$(nvidia-smi -L 2>/dev/null | grep -c '^GPU' || true)"
 if [ -z "$GPU" ]; then
@@ -452,8 +410,6 @@ if [ -z "$GPU" ]; then
     echo ""
 fi
 
-# ── 事前準備: uvx の環境を作っておく (unit は --offline で起動するので、ここで揃えた物だけを使う) ──
-# キャッシュは db ユーザー所有で作る (root の mkdir -p だと親の .cache が root 所有になる)
 $SUDO install -d -o "$DB_USER" -g "$(id -gn "$DB_USER")" "$INSTALL_DIR/.cache" "$UV_CACHE"
 echo "vLLM-Omni の実行環境を準備中 (vllm-omni==$OMNI_VERSION + vllm==$VERSION、初回は数 GB のダウンロード)..."
 if ! as_db_user UV_CACHE_DIR="$UV_CACHE" "$UVX" "${UVX_ARGS[@]}" vllm-omni --help >/dev/null; then
@@ -468,7 +424,6 @@ if ! as_db_user UV_CACHE_DIR="$UV_CACHE" "$UVX" --offline "${UVX_ARGS[@]}" vllm-
 fi
 echo "[OK] vLLM-Omni の実行環境 (キャッシュ: $UV_CACHE)"
 
-# ── 置き場所の空き容量 (= 取得途中で disk full にしない) ──
 REPO_BYTES="$(as_db_user HF_HOME="$HF_HOME_VAL" UV_CACHE_DIR="$UV_CACHE" "$UV" run --no-project --python 3.12 --with huggingface_hub \
     python -c 'import sys; from huggingface_hub import HfApi; print(sum(f.size or 0 for f in HfApi().model_info(sys.argv[1], files_metadata=True).siblings or []))' \
     "$MODEL" 2>/dev/null || true)"
@@ -480,7 +435,6 @@ if [ -n "$REPO_BYTES" ] && [ -n "$FREE_BYTES" ] && [ "$REPO_BYTES" -gt "$FREE_BY
     exit 1
 fi
 
-# ── モデルの事前ダウンロード (全ファイル。後でオフラインでも起動できるように) ──
 echo "モデルをダウンロード中: $MODEL (HF_HOME=$HF_HOME_VAL)"
 if ! as_db_user HF_HOME="$HF_HOME_VAL" UV_CACHE_DIR="$UV_CACHE" HF_HUB_DISABLE_PROGRESS_BARS=1 \
         "$UV" run --no-project --python 3.12 --with huggingface_hub python - "$MODEL" <<'PY'
@@ -495,8 +449,6 @@ then
     exit 1
 fi
 
-# ── 起動オプション: 常駐する重み (読み込み時の BF16 換算) が GPU メモリに収まるかで決める ──
-# 指定した GPU は搭載メモリ、共有する GPU 0 はチャットが使っている分を除いた空きメモリで見る
 if [ -n "$GPU" ]; then
     GPU_MIB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits -i "${GPU%%,*}" 2>/dev/null | head -1 | tr -d ' ')"
 else
@@ -509,7 +461,6 @@ from huggingface_hub import snapshot_download
 
 model, gpu_mib, kind = sys.argv[1], int(sys.argv[2] or 0), sys.argv[3]
 root = snapshot_download(model)
-# 読み込み時の大きさ (FP32 で配られた重みは BF16 で読むので半分)
 WIDTH = {"F32": 2, "F64": 4, "BF16": 2, "F16": 2, "F8_E4M3": 1, "F8_E5M2": 1, "I8": 1, "U8": 1}
 
 
@@ -535,7 +486,6 @@ for dirpath, _, files in os.walk(root):
             parts[top] = parts.get(top, 0) + loaded_bytes(os.path.join(dirpath, name))
 resident = sum(parts.values())
 dit = sum(v for k, v in parts.items() if k.startswith("transformer"))
-# 生成中の作業領域を 2 割残す
 budget = gpu_mib * 1024 * 1024 * 0.8
 args = []
 if gpu_mib and resident > budget:
@@ -548,10 +498,9 @@ gib = 1024 ** 3
 print(f"{resident / gib:.1f}\t{gpu_mib / 1024:.1f}\t{' '.join(args)}")
 PY
 )" || { echo "[ERROR] 取得したモデルを読めませんでした: $MODEL"; exit 1; }
-IFS=$'\t' read -r RESIDENT_GIB GPU_GIB SERVE_ARGS <<< "${PLAN##*$'\n'}"   # 最後の行 (= 前に出る警告文を拾わない)
+IFS=$'\t' read -r RESIDENT_GIB GPU_GIB SERVE_ARGS <<< "${PLAN##*$'\n'}"
 echo "[INFO] 重み ${RESIDENT_GIB} GB / GPU ${GPU_GIB} GB → 起動オプション: ${SERVE_ARGS:-(なし)}"
 
-# ── systemd unit ──
 UNIT_TMP="$(mktemp)"
 unit_content > "$UNIT_TMP"
 $SUDO install -o root -g root -m 644 "$UNIT_TMP" "$UNIT_PATH"
@@ -563,7 +512,6 @@ echo "[OK] $UNIT_NAME を登録・起動しました (ブート時は db.service
 
 install_sudoers_rule "$DB_USER"
 
-# 自前サーバーは OpenAI 形で名乗るモデルを使うので、以前の cloud 向け設定 (_MODEL / _API) は外す
 set_env "${ENV_PREFIX}_BASE_URL" "http://127.0.0.1:${PORT}/v1"
 unset_env "${ENV_PREFIX}_MODEL"
 unset_env "${ENV_PREFIX}_API"

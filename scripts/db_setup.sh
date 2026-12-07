@@ -1,5 +1,4 @@
 #!/bin/bash
-# AI Server Database Setup for macOS/Linux
 set -e
 
 DB_USER="${DB_USER:-digitalbase}"

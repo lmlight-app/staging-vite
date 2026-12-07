@@ -1,9 +1,4 @@
 #!/bin/bash
-# DigitalBase - Transcription Model Installer
-# Whisper モデルを stt-model/whisper/ に配置する。形式は 2 種類:
-#   ggml (whisper.cpp)  … 既定。追加 pip なし、バイナリ配布でも動く。CPU / Apple Silicon (Metal)
-#   CT2  (faster-whisper) … --gpu / --ct2。ソース配布 (pyproject.toml がある) のみ。CUDA は自動判定
-# backend は本体がモデル形式と GPU の有無で自動選択する (.env に GPU 設定は不要)。
 
 set -e
 
@@ -17,7 +12,6 @@ INSTALL_DIR="${DB_INSTALL_DIR:-$HOME/.local/db}"
 MODEL_DIR="${INSTALL_DIR}/stt-model/whisper"
 ENV_FILE="${INSTALL_DIR}/.env"
 
-# Get model size (bash 3.2 compatible - no associative arrays)
 get_model_size() {
     case "$1" in
         tiny)         echo "75MB" ;;
@@ -56,10 +50,9 @@ show_usage() {
     echo "  curl -fsSL https://pub-a2cab4360f1748cab5ae1c0f12cddc0a.r2.dev/vite-scripts/install-transcribe.sh | bash -s -- medium --gpu --lang ja"
 }
 
-# Parse arguments
 MODEL_NAME="tiny"
-FORMAT="ggml"      # ggml | ct2
-GPU_MODE=false     # --gpu = ct2 + CUDA ライブラリ
+FORMAT="ggml"
+GPU_MODE=false
 LANG_CODE=""
 
 while [ $# -gt 0 ]; do
@@ -89,16 +82,11 @@ if [ "$MODEL_NAME" = "distil-large" ] && [ "$FORMAT" != "ct2" ]; then
     exit 1
 fi
 
-# ソース配布 (pyproject.toml あり) か バイナリ配布か。CT2 は faster-whisper の pip が要るのでソース配布のみ
 IS_SOURCE=false
 [ -f "${INSTALL_DIR}/pyproject.toml" ] && IS_SOURCE=true
 
 MODEL_SIZE="$(get_model_size "$MODEL_NAME")"
 
-# ── モデルの取得元 ──
-# ggml: ggerganov/whisper.cpp の単一ファイル。large は v3
-# ct2 : Systran の CT2 変換済みディレクトリ (config.json / model.bin / tokenizer.json / vocabulary.txt)。
-#       ディレクトリ名は ct2-<モデル名> (= 本体がディレクトリ名からモデル名を検出する)
 if [ "$FORMAT" = "ggml" ]; then
     if [ "$MODEL_NAME" = "large" ]; then
         MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin"
@@ -124,7 +112,6 @@ echo ""
 echo "選択モデル: ${MODEL_NAME} (${MODEL_SIZE}、形式: ${FORMAT})"
 echo ""
 
-# Check install directory
 if [ ! -d "$INSTALL_DIR" ]; then
     echo "[ERROR] DigitalBase がインストールされていません: $INSTALL_DIR"
     echo "   先に DigitalBase をインストールしてください (別の場所なら DB_INSTALL_DIR=... で指定)"
@@ -138,7 +125,6 @@ if [ "$FORMAT" = "ct2" ] && [ "$IS_SOURCE" = false ]; then
     exit 1
 fi
 
-# Check if already installed
 if [ -e "$MODEL_FILE" ]; then
     echo "[OK] モデルは既にインストールされています: $MODEL_FILE"
     echo ""
@@ -147,7 +133,6 @@ if [ -e "$MODEL_FILE" ]; then
     exit 0
 fi
 
-# 新しいモデルは作業ディレクトリに取り、揃ってから入れ替える (= 取得に失敗しても既存のモデルを残す)
 STAGE_DIR="${MODEL_DIR}.new"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
@@ -155,7 +140,6 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 FINAL_FILE="$MODEL_FILE"
 MODEL_FILE="${STAGE_DIR}/$(basename "$FINAL_FILE")"
 
-# ── downloader (curl / wget) ──
 if command -v curl &> /dev/null; then
     fetch() { curl -fL --progress-bar -o "$2" "$1"; }
 elif command -v wget &> /dev/null; then
@@ -185,7 +169,6 @@ if [ ! -e "$MODEL_FILE" ]; then
     exit 1
 fi
 
-# ── faster-whisper (ct2) の pip 導入 (入れ替えの前に。失敗しても既存のモデルと .env を残す) ──
 if [ "$FORMAT" = "ct2" ]; then
     echo ""
     if ! command -v uv &> /dev/null; then
@@ -214,7 +197,6 @@ if [ "$FORMAT" = "ct2" ]; then
     fi
 fi
 
-# ── 揃ったので入れ替える (= 以前のモデル・形式は残さない) ──
 if [ -d "$MODEL_DIR" ]; then
     echo "以前のモデルを削除..."
     rm -rf "$MODEL_DIR"
@@ -223,7 +205,6 @@ mv "$STAGE_DIR" "$MODEL_DIR"
 trap - EXIT
 MODEL_FILE="$FINAL_FILE"
 
-# ── .env: 所有者・権限を変えないよう、既存ファイルに上書き (cat >) で書く ──
 set_env() {
     local key="$1" value="$2" tmp esc
     [ -f "$ENV_FILE" ] || return 0
@@ -233,7 +214,6 @@ set_env() {
         sed "s|^${key}=.*|${key}=${esc}|" "$ENV_FILE" > "$tmp"
     else
         cat "$ENV_FILE" > "$tmp"
-        # 末尾に改行が無い .env に追記すると前の行と連結するので、先に改行を補う
         [ -z "$(tail -c1 "$tmp")" ] || printf '\n' >> "$tmp"
         printf '%s=%s\n' "$key" "$value" >> "$tmp"
     fi

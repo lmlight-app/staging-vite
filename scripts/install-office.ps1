@@ -1,4 +1,3 @@
-#   irm https://raw.githubusercontent.com/lmlight-app/staging-vite/main/scripts/install-office.ps1 | iex
 
 $ErrorActionPreference = "Stop"
 

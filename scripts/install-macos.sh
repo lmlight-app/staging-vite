@@ -1,6 +1,4 @@
 #!/bin/bash
-# AI Server Installer for macOS (Vite Edition)
-# Single binary with embedded frontend - no Node.js required
 set -e
 
 BASE_URL="${DB_BASE_URL:-https://github.com/lmlight-app/dist_vite/releases/latest/download}"
@@ -64,7 +62,6 @@ verify_sha256() {
 install_binary() {
     chmod +x "$INSTALL_DIR/api.new"
     mv -f "$INSTALL_DIR/api.new" "$INSTALL_DIR/api"
-    # 退避物 (api.prev / venv.prev 等) が残っていれば片付ける (= 前のバージョンへはバージョンを指定したインストールで戻す)
     rm -rf "$INSTALL_DIR/api.prev" "$INSTALL_DIR/api.rollback" "$INSTALL_DIR/VERSION" "$INSTALL_DIR/VERSION.prev" "$INSTALL_DIR/VERSION.rollback" \
            "$INSTALL_DIR/venv.prev" "$INSTALL_DIR/venv.rollback" "$INSTALL_DIR/venv.new"
     log "[OK] binary installed"
@@ -83,7 +80,6 @@ if [ -n "$TARGET_VERSION" ] && [ -n "$INSTALLED_VERSION" ] && version_lt "$TARGE
 fi
 [ -f "$INSTALL_DIR/stop.sh" ] && "$INSTALL_DIR/stop.sh" 2>/dev/null || true
 
-# Download single binary (API + frontend embedded)
 BINARY_URL="$BASE_URL/lmlight-vite-macos-$ARCH"
 log "[UPDATE] start: $BINARY_URL"
 echo "Downloading AI Server..."
@@ -103,17 +99,13 @@ if ! command -v uv &>/dev/null; then
         || echo "[WARN] uv install 失敗。後で: curl -LsSf https://astral.sh/uv/install.sh | sh"
 fi
 
-# 26.11.262 より前の本体には api postgres が無い (PostgreSQL を同梱しない)。--version で前の本体を入れる時は前と同じく OS の PostgreSQL を使う
 if (cd "$INSTALL_DIR" && ./api postgres --help) >/dev/null 2>&1; then
-# DB: 同梱の PostgreSQL (本体のフォルダの postgres)。新しく入れる時と、.env がそれを指している時に用意し、使う DATABASE_URL を出す。
-# .env が外の PostgreSQL を指していれば何もしない (空を返す)。名前は DB_USER・DB_PASS・DB_NAME で変えられる (既定 digitalbase)
 echo "Setting up database..."
 if ! DB_URL=$(cd "$INSTALL_DIR" && ./api postgres setup); then
     log "[ERROR] Could not set up the bundled PostgreSQL (see the messages above). Run this installer again"
     exit 1
 fi
 
-# .env はこの機の識別 (推論エンジン・DB・署名鍵) だけ。置き場所は既定 (~/.local/db) と違う時だけ書く
 if [ ! -f "$INSTALL_DIR/.env" ]; then
     cat > "$INSTALL_DIR/.env" << EOF
 LLM_BACKEND=none
@@ -129,7 +121,6 @@ DB_USER="${DB_USER:-digitalbase}"
 DB_PASS="${DB_PASS:-digitalbase}"
 DB_NAME="${DB_NAME:-digitalbase}"
 
-# .env はこの機の識別 (推論エンジン・DB・署名鍵) だけ。置き場所は既定 (~/.local/db) と違う時だけ書く
 if [ ! -f "$INSTALL_DIR/.env" ]; then
     cat > "$INSTALL_DIR/.env" << EOF
 LLM_BACKEND=none
@@ -141,7 +132,6 @@ EOF
     fi
 fi
 
-# Database setup
 if [ -f "$INSTALL_DIR/.env" ]; then
     _DB_URL=$(grep -E "^DATABASE_URL=" "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-)
     if [ -n "$_DB_URL" ]; then
@@ -192,7 +182,6 @@ cat > "$INSTALL_DIR/start.sh" << 'EOF'
 cd "$(dirname "$0")"
 set -a; [ -f .env ] && source .env; set +a
 
-# Check dependencies
 if [ "${LLM_BACKEND:-none}" = "ollama" ] && command -v ollama >/dev/null; then
     pgrep -x ollama >/dev/null || { ollama serve &>/dev/null & sleep 2; }
 fi
@@ -213,7 +202,6 @@ done
 
 echo "Starting AI Server..."
 
-# Single process: API + Web frontend
 unset _MEIPASS2 _PYI_ARCHIVE_FILE _PYI_PARENT_PROCESS_LEVEL _PYI_APPLICATION_HOME_DIR
 
 ./api &
@@ -222,11 +210,9 @@ echo "$API_PID" > api.pid
 
 echo "[OK] Started - http://localhost:${API_PORT:-8000}"
 
-# Show LAN IP
 LAN_IP=$(ifconfig 2>/dev/null | grep "inet " | grep -v 127.0.0.1 | awk '{print $2}' | head -n1)
 [ -n "$LAN_IP" ] && echo "LAN: http://$LAN_IP:${API_PORT:-8000}"
 
-# Show mDNS hostname (Bonjour is always available on macOS)
 echo "mDNS: http://$(hostname).local:${API_PORT:-8000}"
 
 echo ""
@@ -247,7 +233,6 @@ HERE="$(pwd -P)"
 for p in $(pgrep -fx "./api" 2>/dev/null; pgrep -fx "$HERE/api" 2>/dev/null); do
     [ "$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" = "$HERE" ] && kill "$p" 2>/dev/null
 done
-# 同梱の PostgreSQL は本体と別のプロセスなので、本体が終わってから止める (systemd はサービスごと止める)
 for _ in $(seq 1 30); do
     ALIVE=0
     for p in $(pgrep -fx "./api" 2>/dev/null; pgrep -fx "$HERE/api" 2>/dev/null); do
@@ -278,7 +263,6 @@ esac
 EOF
 chmod +x "$INSTALL_DIR/db"
 
-# Create symlink to /usr/local/bin (root: direct, otherwise sudo)
 if [ "$(id -u)" -eq 0 ]; then
     ln -sf "$INSTALL_DIR/db" /usr/local/bin/db 2>/dev/null || echo "[WARN] Run: ln -sf $INSTALL_DIR/db /usr/local/bin/db"
 else
