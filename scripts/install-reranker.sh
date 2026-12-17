@@ -12,7 +12,7 @@ show_usage() {
     echo "使い方: install-reranker.sh [HF モデル (既定 BAAI/bge-reranker-v2-m3)]"
     echo "        install-reranker.sh --remove"
     echo ""
-    echo "環境変数: DB_INSTALL_DIR, DB_RERANK_PORT (8010), DB_RERANK_GPU_FRACTION (0.10), DB_RERANK_GPU, DB_SERVICE_USER, HF_HOME"
+    echo "環境変数: DB_INSTALL_DIR, DB_RERANK_PORT (8010), DB_RERANK_GPU_FRACTION (0.10、Qwen は 4GB 分以上), DB_RERANK_GPU, DB_SERVICE_USER, HF_HOME"
 }
 
 REMOVE=0
@@ -35,6 +35,7 @@ MODEL="${1:-BAAI/bge-reranker-v2-m3}"
 PORT="${DB_RERANK_PORT:-8010}"
 GPU_FRACTION="${DB_RERANK_GPU_FRACTION:-0.10}"
 RERANK_GPU="${DB_RERANK_GPU:-}"
+SERVE_DIR="$INSTALL_DIR/reranker"
 UNIT_NAME="db-reranker.service"
 UNIT_PATH="/etc/systemd/system/$UNIT_NAME"
 USER_UNIT_PATH="$HOME/.config/systemd/user/$UNIT_NAME"
@@ -214,6 +215,7 @@ if [ "$REMOVE" -eq 1 ]; then
     else
         echo "[OK] $UNIT_NAME は登録されていません"
     fi
+    $SUDO rm -rf "$SERVE_DIR"
     set_env RERANK_ENABLED false
     unset_env RERANK_BASE_URL
     unset_env RERANK_MODEL
@@ -280,8 +282,45 @@ snapshot_download(sys.argv[1])
 print("model downloaded")
 PY
 
+install_qwen_files() {
+    local tmp total
+    if [ -z "${DB_RERANK_GPU_FRACTION:-}" ]; then
+        total="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits -i "${RERANK_GPU:-0}" 2>/dev/null | head -1 || true)"
+        if printf '%s' "$total" | grep -Eq '^[1-9][0-9]*$'; then
+            GPU_FRACTION="$(awk -v t="$total" 'BEGIN { f = 4096 / t; if (f < 0.10) f = 0.10; if (f > 0.90) f = 0.90; printf "%.2f", f }')"
+        fi
+    fi
+    $SUDO mkdir -p "$SERVE_DIR"
+    tmp="$(mktemp)"
+    cat > "$tmp" <<'JINJA'
+<|im_start|>system
+Judge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be "yes" or "no".<|im_end|>
+<|im_start|>user
+<Instruct>: {{ instruction | default(instruct | default(messages | selectattr("role", "eq", "system") | map(attribute="content") | first | default("Given a web search query, retrieve relevant passages that answer the query", true), true), true) }}
+<Query>: {{ messages | selectattr("role", "eq", "query") | map(attribute="content") | first }}
+<Document>: {{ messages | selectattr("role", "eq", "document") | map(attribute="content") | first }}<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+
+JINJA
+    $SUDO install -m 644 "$tmp" "$SERVE_DIR/qwen3_reranker.jinja"
+    cat > "$tmp" <<SERVE
+#!/bin/bash
+exec "$VENV/bin/vllm" serve "$MODEL" --host 127.0.0.1 --port $PORT --gpu-memory-utilization $GPU_FRACTION \\
+    --runner pooling --max-model-len 8192 --chat-template "$SERVE_DIR/qwen3_reranker.jinja" \\
+    --hf-overrides '{"architectures": ["Qwen3ForSequenceClassification"], "classifier_from_token": ["no", "yes"], "is_original_qwen3_reranker": true}'
+SERVE
+    $SUDO install -m 755 "$tmp" "$SERVE_DIR/serve.sh"
+    rm -f "$tmp"
+}
+
 SERVE_CMD="$VENV/bin/vllm serve $MODEL --host 127.0.0.1 --port $PORT --gpu-memory-utilization $GPU_FRACTION"
-if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+if [[ "$MODEL" == Qwen/Qwen3-Reranker-* ]]; then
+    install_qwen_files
+    SERVE_CMD="/bin/bash $SERVE_DIR/serve.sh"
+elif command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
     SERVE_CMD="/bin/bash -c \"exec $SERVE_CMD\""
 fi
 
