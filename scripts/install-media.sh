@@ -351,6 +351,7 @@ Restart=on-failure
 RestartSec=10
 TimeoutStopSec=60
 Environment=\"HF_HOME=$HF_HOME_VAL\"
+Environment=VLLM_NO_USAGE_STATS=1
 Environment=\"UV_CACHE_DIR=$UV_CACHE\"
 ${GPU:+Environment=CUDA_VISIBLE_DEVICES=$GPU
 }SyslogIdentifier=db-media-${KIND}

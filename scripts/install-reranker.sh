@@ -339,6 +339,7 @@ Restart=on-failure
 RestartSec=10
 TimeoutStopSec=60
 Environment=\"HF_HOME=$HF_HOME_VAL\"
+Environment=VLLM_NO_USAGE_STATS=1
 ${RERANK_GPU:+Environment=CUDA_VISIBLE_DEVICES=$RERANK_GPU
 }SyslogIdentifier=db-reranker
 

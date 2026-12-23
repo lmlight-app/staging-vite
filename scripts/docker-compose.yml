@@ -5,6 +5,7 @@ x-vllm: &vllm
   ipc: host
   environment:
     HF_TOKEN: ${HF_TOKEN:-}
+    VLLM_NO_USAGE_STATS: "1"
   volumes:
     - ${HF_CACHE_DIR:-./hf-cache}:/root/.cache/huggingface
   healthcheck:
