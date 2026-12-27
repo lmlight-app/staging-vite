@@ -95,9 +95,7 @@ fi
 
 if [ "$(id -u)" -eq 0 ]; then
     SUDO=""
-elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-    SUDO="sudo -n"
-elif [ "$DRY_RUN" -eq 1 ]; then
+elif [ "$DRY_RUN" -eq 1 ] || { command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; }; then
     SUDO="sudo -n"
 else
     echo "[ERROR] root 権限が必要です (system unit と sudoers を配置します)。"
@@ -111,7 +109,8 @@ db_unit_get() { [ -f "$DB_UNIT_FILE" ] && sed -n "s/^$1=//p" "$DB_UNIT_FILE" | h
 INSTALL_DIR="${DB_INSTALL_DIR:-$(db_unit_get WorkingDirectory || true)}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/db}"
 ENV_FILE="$INSTALL_DIR/.env"
-VENV="$INSTALL_DIR/venv"
+VENV="$INSTALL_DIR/vllm/venv"
+[ -x "$VENV/bin/python" ] || [ ! -x "$INSTALL_DIR/venv/bin/python" ] || VENV="$INSTALL_DIR/venv"
 
 resolve_db_user() {
     local u="${DB_SERVICE_USER:-}"
@@ -425,8 +424,9 @@ if ! as_db_user UV_CACHE_DIR="$UV_CACHE" "$UVX" --offline "${UVX_ARGS[@]}" vllm-
 fi
 echo "[OK] vLLM-Omni の実行環境 (キャッシュ: $UV_CACHE)"
 
-REPO_BYTES="$(as_db_user HF_HOME="$HF_HOME_VAL" UV_CACHE_DIR="$UV_CACHE" "$UV" run --no-project --python 3.12 --with huggingface_hub \
-    python -c 'import sys; from huggingface_hub import HfApi; print(sum(f.size or 0 for f in HfApi().model_info(sys.argv[1], files_metadata=True).siblings or []))' \
+HF_ENV=(HF_HOME="$HF_HOME_VAL" UV_CACHE_DIR="$UV_CACHE")
+HF_PYTHON=("$UV" run --no-project --python 3.12 --with huggingface_hub python)
+REPO_BYTES="$(as_db_user "${HF_ENV[@]}" "${HF_PYTHON[@]}" -c 'import sys; from huggingface_hub import HfApi; print(sum(f.size or 0 for f in HfApi().model_info(sys.argv[1], files_metadata=True).siblings or []))' \
     "$MODEL" 2>/dev/null || true)"
 [ -d "$HF_HOME_VAL" ] || $SUDO install -d -o "$DB_USER" -g "$(id -gn "$DB_USER")" "$HF_HOME_VAL"
 FREE_BYTES="$(df -PB1 "$HF_HOME_VAL" 2>/dev/null | awk 'NR==2 {print $4}')"
@@ -437,8 +437,7 @@ if [ -n "$REPO_BYTES" ] && [ -n "$FREE_BYTES" ] && [ "$REPO_BYTES" -gt "$FREE_BY
 fi
 
 echo "モデルをダウンロード中: $MODEL (HF_HOME=$HF_HOME_VAL)"
-if ! as_db_user HF_HOME="$HF_HOME_VAL" UV_CACHE_DIR="$UV_CACHE" HF_HUB_DISABLE_PROGRESS_BARS=1 \
-        "$UV" run --no-project --python 3.12 --with huggingface_hub python - "$MODEL" <<'PY'
+if ! as_db_user "${HF_ENV[@]}" HF_HUB_DISABLE_PROGRESS_BARS=1 "${HF_PYTHON[@]}" - "$MODEL" <<'PY'
 import sys
 from huggingface_hub import snapshot_download
 snapshot_download(sys.argv[1])
@@ -455,8 +454,7 @@ if [ -n "$GPU" ]; then
 else
     GPU_MIB="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0 2>/dev/null | head -1 | tr -d ' ')"
 fi
-PLAN="$(as_db_user HF_HOME="$HF_HOME_VAL" UV_CACHE_DIR="$UV_CACHE" HF_HUB_OFFLINE=1 "$UV" run --no-project --python 3.12 --with huggingface_hub \
-        python - "$MODEL" "${GPU_MIB:-0}" "$KIND" <<'PY'
+PLAN="$(as_db_user "${HF_ENV[@]}" HF_HUB_OFFLINE=1 "${HF_PYTHON[@]}" - "$MODEL" "${GPU_MIB:-0}" "$KIND" <<'PY'
 import json, os, struct, sys
 from huggingface_hub import snapshot_download
 

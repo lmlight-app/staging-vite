@@ -159,7 +159,7 @@ install_kokoro_packages() {
 }
 
 install_kokoro_native() {
-    local dir extra uv espeak_data unit_tmp old
+    local dir extra uv venv espeak_data espeak_env exec_start unit_tmp old
     dir="$INSTALL_DIR/tts/kokoro-$KOKORO_VERSION"
     extra="cpu"
     [ "$GPU_MODE" = true ] && extra="gpu"
@@ -200,47 +200,44 @@ install_kokoro_native() {
     as_db_user "$venv/bin/python" -m unidic download
 
     espeak_data="$(find /usr/lib /usr/lib64 /usr/share -type d -name espeak-ng-data 2>/dev/null | head -1)"
+    exec_start="$venv/bin/python -m uvicorn api.src.main:app --host 127.0.0.1 --port $PORT"
+    if command -v selinuxenabled > /dev/null 2>&1 && selinuxenabled; then
+        exec_start="/bin/bash -c \"exec $exec_start\""
+    fi
+    espeak_env=""
+    if [ -n "$espeak_data" ]; then
+        espeak_env="Environment=PHONEMIZER_ESPEAK_PATH=/usr/bin
+Environment=\"PHONEMIZER_ESPEAK_DATA=$espeak_data\"
+Environment=\"ESPEAK_DATA_PATH=$espeak_data\"
+"
+    fi
     unit_tmp="$(mktemp)"
-    {
-        echo "[Unit]"
-        echo "Description=DB Text-to-Speech (Kokoro-FastAPI)"
-        echo "After=network-online.target"
-        echo "After=db.service"
-        echo "Wants=network-online.target"
-        echo ""
-        echo "[Service]"
-        echo "Type=simple"
-        echo "User=$DB_USER"
-        echo "WorkingDirectory=$dir"
-        if command -v selinuxenabled > /dev/null 2>&1 && selinuxenabled; then
-            echo "ExecStart=/bin/bash -c \"exec $venv/bin/python -m uvicorn api.src.main:app --host 127.0.0.1 --port $PORT\""
-        else
-            echo "ExecStart=$venv/bin/python -m uvicorn api.src.main:app --host 127.0.0.1 --port $PORT"
-        fi
-        echo "Restart=on-failure"
-        echo "RestartSec=10"
-        echo "Environment=\"PYTHONPATH=$dir:$dir/api\""
-        echo "Environment=PYTHONUNBUFFERED=1"
-        echo "Environment=MODEL_DIR=src/models"
-        echo "Environment=VOICES_DIR=src/voices/v1_0"
-        echo "Environment=\"WEB_PLAYER_PATH=$dir/web\""
-        if [ "$GPU_MODE" = true ]; then
-            echo "Environment=USE_GPU=true"
-            echo "Environment=DEVICE=gpu"
-        else
-            echo "Environment=USE_GPU=false"
-            echo "Environment=DEVICE=cpu"
-        fi
-        if [ -n "$espeak_data" ]; then
-            echo "Environment=PHONEMIZER_ESPEAK_PATH=/usr/bin"
-            echo "Environment=\"PHONEMIZER_ESPEAK_DATA=$espeak_data\""
-            echo "Environment=\"ESPEAK_DATA_PATH=$espeak_data\""
-        fi
-        echo "SyslogIdentifier=db-tts"
-        echo ""
-        echo "[Install]"
-        echo "WantedBy=multi-user.target"
-    } > "$unit_tmp"
+    cat > "$unit_tmp" << UNIT
+[Unit]
+Description=DB Text-to-Speech (Kokoro-FastAPI)
+After=network-online.target
+After=db.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$DB_USER
+WorkingDirectory=$dir
+ExecStart=$exec_start
+Restart=on-failure
+RestartSec=10
+Environment="PYTHONPATH=$dir:$dir/api"
+Environment=PYTHONUNBUFFERED=1
+Environment=MODEL_DIR=src/models
+Environment=VOICES_DIR=src/voices/v1_0
+Environment="WEB_PLAYER_PATH=$dir/web"
+Environment=USE_GPU=$GPU_MODE
+Environment=DEVICE=$extra
+${espeak_env}SyslogIdentifier=db-tts
+
+[Install]
+WantedBy=multi-user.target
+UNIT
     $SUDO install -o root -g root -m 644 "$unit_tmp" "$UNIT_PATH"
     rm -f "$unit_tmp"
     $SUDO systemctl daemon-reload

@@ -41,20 +41,15 @@ UPDATE_LOG="$INSTALL_DIR/update.log"
 log() { echo "$*"; printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$UPDATE_LOG"; }
 
 verify_sha256() {
-    local file="$1" src="$2" expected="" actual=""
+    local file="$1" url="$2" expected actual
     if [ "${DB_SKIP_SHA256:-0}" = "1" ]; then log "[WARN] sha256 verification skipped (DB_SKIP_SHA256=1)"; return 0; fi
-    if [ -f "$src" ]; then
-        expected="$(awk '{print $1}' "$src")"
-    else
-        expected="$(curl -fsSL --retry 3 --retry-delay 5 "$src" 2>/dev/null | awk '{print $1}')"
-    fi
-    expected="$(printf '%s' "$expected" | tr 'A-F' 'a-f')"
+    expected="$(curl -fsSL --retry 3 --retry-delay 5 "$url" 2>/dev/null | awk '{print $1}' | tr 'A-F' 'a-f')"
     if ! printf '%s' "$expected" | grep -Eq '^[0-9a-f]{64}$'; then
-        rm -f "$file"; log "[ERROR] Could not fetch checksum: $src"; exit 1
+        rm -f "$file"; log "[ERROR] Could not fetch checksum: $url"; exit 1
     fi
     actual="$(shasum -a 256 "$file" | awk '{print $1}')"
     if [ "$expected" != "$actual" ]; then
-        rm -f "$file"; log "[ERROR] sha256 mismatch for $(basename "$src" .sha256): expected $expected, got $actual"; exit 1
+        rm -f "$file"; log "[ERROR] sha256 mismatch for $(basename "$url" .sha256): expected $expected, got $actual"; exit 1
     fi
     log "[OK] sha256 verified: $actual"
 }
@@ -99,85 +94,88 @@ if ! command -v uv &>/dev/null; then
         || echo "[WARN] uv install 失敗。後で: curl -LsSf https://astral.sh/uv/install.sh | sh"
 fi
 
+write_env() {
+    [ ! -f "$INSTALL_DIR/.env" ] || return 0
+    cat > "$INSTALL_DIR/.env" << EOF
+LLM_BACKEND=none
+DATABASE_URL=$1
+JWT_SECRET=$(openssl rand -hex 32)
+EOF
+    if [ "$(cd "$INSTALL_DIR" && pwd -P)" != "$(cd "$HOME/.local" 2>/dev/null && pwd -P)/db" ]; then
+        printf 'LICENSE_FILE_PATH=%s\nFILES_DIR=%s\n' "$INSTALL_DIR/license.lic" "$INSTALL_DIR/files" >> "$INSTALL_DIR/.env"
+    fi
+}
+
 if (cd "$INSTALL_DIR" && ./api postgres --help) >/dev/null 2>&1; then
-echo "Setting up database..."
-if ! DB_URL=$(cd "$INSTALL_DIR" && ./api postgres setup); then
-    log "[ERROR] Could not set up the bundled PostgreSQL (see the messages above). Run this installer again"
-    exit 1
-fi
-
-if [ ! -f "$INSTALL_DIR/.env" ]; then
-    cat > "$INSTALL_DIR/.env" << EOF
-LLM_BACKEND=none
-DATABASE_URL=${DB_URL}
-JWT_SECRET=$(openssl rand -hex 32)
-EOF
-    if [ "$(cd "$INSTALL_DIR" && pwd -P)" != "$(cd "$HOME/.local" 2>/dev/null && pwd -P)/db" ]; then
-        printf 'LICENSE_FILE_PATH=%s\nFILES_DIR=%s\n' "$INSTALL_DIR/license.lic" "$INSTALL_DIR/files" >> "$INSTALL_DIR/.env"
+    echo "Setting up database..."
+    if ! DB_URL=$(cd "$INSTALL_DIR" && ./api postgres setup); then
+        log "[ERROR] Could not set up the bundled PostgreSQL (see the messages above). Run this installer again"
+        exit 1
     fi
-fi
+    write_env "$DB_URL"
 else
-DB_USER="${DB_USER:-digitalbase}"
-DB_PASS="${DB_PASS:-digitalbase}"
-DB_NAME="${DB_NAME:-digitalbase}"
+    write_env "postgresql://${DB_USER:-digitalbase}:${DB_PASS:-digitalbase}@localhost:5432/${DB_NAME:-digitalbase}"
+    DB_URL=$(grep -E "^DATABASE_URL=" "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-)
+    if [ -n "$DB_URL" ]; then
+        DB_USER=$(echo "$DB_URL" | sed -n 's|.*://\([^:]*\):.*|\1|p')
+        DB_PASS=$(echo "$DB_URL" | sed -n 's|.*://[^:]*:\([^@]*\)@.*|\1|p')
+        DB_NAME=$(echo "$DB_URL" | sed -n 's|.*/\([^?]*\).*|\1|p')
+    fi
+    DB_USER="${DB_USER:-digitalbase}"
+    DB_PASS="${DB_PASS:-digitalbase}"
+    DB_NAME="${DB_NAME:-digitalbase}"
 
-if [ ! -f "$INSTALL_DIR/.env" ]; then
-    cat > "$INSTALL_DIR/.env" << EOF
-LLM_BACKEND=none
-DATABASE_URL=postgresql://${DB_USER}:${DB_PASS}@localhost:5432/${DB_NAME}
-JWT_SECRET=$(openssl rand -hex 32)
+    echo "Setting up database..."
+    if ! command -v psql &>/dev/null; then
+        echo "[ERROR] PostgreSQL がインストールされていません (pgvector 対応・16 以降)。"
+        echo "   Homebrew:  brew install postgresql@16 pgvector && brew services start postgresql@16"
+        echo "   または:    Postgres.app (postgresapp.com) / 公式インストーラ でも可 (brew 必須ではありません)"
+        exit 1
+    fi
+    if ! pg_isready -q 2>/dev/null; then
+        echo "[ERROR] PostgreSQL に接続できません (localhost:5432)。起動してください:"
+        echo "   brew services start postgresql@16   (Postgres.app なら app を起動)"
+        exit 1
+    fi
+
+    PG_SUPER=""
+    if psql -U postgres -d postgres -tAc "SELECT 1" >/dev/null 2>&1; then
+        PG_SUPER="postgres"
+    fi
+    pg_admin() { psql ${PG_SUPER:+-U "$PG_SUPER"} "$@"; }
+
+    if [ -z "$(pg_admin -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname='$DB_USER'" 2>/dev/null)" ]; then
+        pg_admin -d postgres -c "CREATE USER $DB_USER WITH PASSWORD '$DB_PASS';" || echo "[WARN] CREATE USER $DB_USER に失敗"
+    fi
+    if [ -z "$(pg_admin -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'" 2>/dev/null)" ]; then
+        pg_admin -d postgres -c "CREATE DATABASE $DB_NAME OWNER $DB_USER;" || echo "[WARN] CREATE DATABASE $DB_NAME に失敗"
+    fi
+    pg_admin -d postgres -c "ALTER USER $DB_USER CREATEDB;" >/dev/null 2>&1 || true
+    if ! pg_admin -d "$DB_NAME" -c "CREATE EXTENSION IF NOT EXISTS vector;" >/dev/null 2>&1; then
+        echo "[WARN] pgvector 拡張の有効化に失敗しました。RAG 機能を使う場合は:"
+        echo "   brew install pgvector   (Postgres.app は同梱のことが多い)"
+    fi
+    echo "[OK] Database setup complete (schemas and tables are created automatically on first startup)"
+fi
+
+stop_api_sh() {
+    cat << 'EOF'
+HERE="$(pwd -P)"
+api_pids() {
+    for p in $(pgrep -fx "./api" 2>/dev/null; pgrep -fx "$HERE/api" 2>/dev/null); do
+        [ "$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" = "$HERE" ] && echo "$p"
+    done
+}
+for p in $(api_pids); do kill "$p" 2>/dev/null; done
+for _ in $(seq 1 30); do
+    [ -z "$(api_pids)" ] && break
+    sleep 1
+done
 EOF
-    if [ "$(cd "$INSTALL_DIR" && pwd -P)" != "$(cd "$HOME/.local" 2>/dev/null && pwd -P)/db" ]; then
-        printf 'LICENSE_FILE_PATH=%s\nFILES_DIR=%s\n' "$INSTALL_DIR/license.lic" "$INSTALL_DIR/files" >> "$INSTALL_DIR/.env"
-    fi
-fi
+}
 
-if [ -f "$INSTALL_DIR/.env" ]; then
-    _DB_URL=$(grep -E "^DATABASE_URL=" "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-)
-    if [ -n "$_DB_URL" ]; then
-        export DB_USER=$(echo "$_DB_URL" | sed -n 's|.*://\([^:]*\):.*|\1|p')
-        export DB_PASS=$(echo "$_DB_URL" | sed -n 's|.*://[^:]*:\([^@]*\)@.*|\1|p')
-        export DB_NAME=$(echo "$_DB_URL" | sed -n 's|.*/\([^?]*\).*|\1|p')
-    fi
-fi
-echo "Setting up database..."
-DB_USER="${DB_USER:-digitalbase}"
-DB_PASS="${DB_PASS:-digitalbase}"
-DB_NAME="${DB_NAME:-digitalbase}"
-
-if ! command -v psql &>/dev/null; then
-    echo "[ERROR] PostgreSQL がインストールされていません (pgvector 対応・16 以降)。"
-    echo "   Homebrew:  brew install postgresql@16 pgvector && brew services start postgresql@16"
-    echo "   または:    Postgres.app (postgresapp.com) / 公式インストーラ でも可 (brew 必須ではありません)"
-    exit 1
-fi
-if ! pg_isready -q 2>/dev/null; then
-    echo "[ERROR] PostgreSQL に接続できません (localhost:5432)。起動してください:"
-    echo "   brew services start postgresql@16   (Postgres.app なら app を起動)"
-    exit 1
-fi
-
-PG_SUPER=""
-if psql -U postgres -d postgres -tAc "SELECT 1" >/dev/null 2>&1; then
-    PG_SUPER="postgres"
-fi
-pg_admin() { psql ${PG_SUPER:+-U "$PG_SUPER"} "$@"; }
-
-if [ -z "$(pg_admin -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname='$DB_USER'" 2>/dev/null)" ]; then
-    pg_admin -d postgres -c "CREATE USER $DB_USER WITH PASSWORD '$DB_PASS';" || echo "[WARN] CREATE USER $DB_USER に失敗"
-fi
-if [ -z "$(pg_admin -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'" 2>/dev/null)" ]; then
-    pg_admin -d postgres -c "CREATE DATABASE $DB_NAME OWNER $DB_USER;" || echo "[WARN] CREATE DATABASE $DB_NAME に失敗"
-fi
-pg_admin -d postgres -c "ALTER USER $DB_USER CREATEDB;" >/dev/null 2>&1 || true
-if ! pg_admin -d "$DB_NAME" -c "CREATE EXTENSION IF NOT EXISTS vector;" >/dev/null 2>&1; then
-    echo "[WARN] pgvector 拡張の有効化に失敗しました。RAG 機能を使う場合は:"
-    echo "   brew install pgvector   (Postgres.app は同梱のことが多い)"
-fi
-echo "[OK] Database setup complete (schemas and tables are created automatically on first startup)"
-fi
-
-cat > "$INSTALL_DIR/start.sh" << 'EOF'
+{
+    cat << 'EOF'
 #!/bin/bash
 cd "$(dirname "$0")"
 set -a; [ -f .env ] && source .env; set +a
@@ -187,18 +185,9 @@ if [ "${LLM_BACKEND:-none}" = "ollama" ] && command -v ollama >/dev/null; then
 fi
 
 [ -f api.pid ] && kill "$(cat api.pid)" 2>/dev/null
-HERE="$(pwd -P)"
-for p in $(pgrep -fx "./api" 2>/dev/null; pgrep -fx "$HERE/api" 2>/dev/null); do
-    [ "$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" = "$HERE" ] && kill "$p" 2>/dev/null
-done
-for _ in $(seq 1 30); do
-    ALIVE=0
-    for p in $(pgrep -fx "./api" 2>/dev/null; pgrep -fx "$HERE/api" 2>/dev/null); do
-        [ "$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" = "$HERE" ] && ALIVE=1
-    done
-    [ "$ALIVE" -eq 0 ] && break
-    sleep 1
-done
+EOF
+    stop_api_sh
+    cat << 'EOF'
 
 echo "Starting AI Server..."
 
@@ -221,30 +210,22 @@ echo "Press Ctrl+C to stop"
 trap "kill $API_PID 2>/dev/null; rm -f api.pid; echo 'Stopped'" EXIT
 wait
 EOF
-chmod +x "$INSTALL_DIR/start.sh"
+} > "$INSTALL_DIR/start.sh"
 
-cat > "$INSTALL_DIR/stop.sh" << 'EOF'
+{
+    cat << 'EOF'
 #!/bin/bash
 cd "$(dirname "$0")"
 pkill -f "db/start\.sh" 2>/dev/null
 sleep 1
 [ -f api.pid ] && kill "$(cat api.pid)" 2>/dev/null && rm -f api.pid
-HERE="$(pwd -P)"
-for p in $(pgrep -fx "./api" 2>/dev/null; pgrep -fx "$HERE/api" 2>/dev/null); do
-    [ "$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" = "$HERE" ] && kill "$p" 2>/dev/null
-done
-for _ in $(seq 1 30); do
-    ALIVE=0
-    for p in $(pgrep -fx "./api" 2>/dev/null; pgrep -fx "$HERE/api" 2>/dev/null); do
-        [ "$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" = "$HERE" ] && ALIVE=1
-    done
-    [ "$ALIVE" -eq 0 ] && break
-    sleep 1
-done
+EOF
+    stop_api_sh
+    cat << 'EOF'
 [ -f postgres/PG_VERSION ] && ./api postgres stop >/dev/null 2>&1
 echo "Stopped"
 EOF
-chmod +x "$INSTALL_DIR/stop.sh"
+} > "$INSTALL_DIR/stop.sh"
 
 cat > "$INSTALL_DIR/db" << EOF
 #!/bin/bash
@@ -260,13 +241,11 @@ case "$1" in
     *)        echo "Usage: db {start|stop|config list [--all]|engine {install|remove|status}|version}"; exit 1 ;;
 esac
 EOF
-chmod +x "$INSTALL_DIR/db"
+chmod +x "$INSTALL_DIR/start.sh" "$INSTALL_DIR/stop.sh" "$INSTALL_DIR/db"
 
-if [ "$(id -u)" -eq 0 ]; then
-    ln -sf "$INSTALL_DIR/db" /usr/local/bin/db 2>/dev/null || echo "[WARN] Run: ln -sf $INSTALL_DIR/db /usr/local/bin/db"
-else
-    sudo ln -sf "$INSTALL_DIR/db" /usr/local/bin/db 2>/dev/null || echo "[WARN] Run: sudo ln -sf $INSTALL_DIR/db /usr/local/bin/db"
-fi
+SUDO="sudo "
+[ "$(id -u)" -ne 0 ] || SUDO=""
+${SUDO}ln -sf "$INSTALL_DIR/db" /usr/local/bin/db 2>/dev/null || echo "[WARN] Run: ${SUDO}ln -sf $INSTALL_DIR/db /usr/local/bin/db"
 
 echo ""
 echo "Done. Edit $INSTALL_DIR/.env then run: db start"

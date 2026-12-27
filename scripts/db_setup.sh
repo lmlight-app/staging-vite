@@ -88,4 +88,4 @@ for sch in approval datalake helpdesk log pgvector vision; do
 done
 
 echo "[OK] Database setup complete (= role / database / pgvector / schemas)"
-echo "   ※ テーブル・index・初期 admin user (admin@local) はアプリ初回起動時に自動作成されます"
+echo "   ※ テーブル・index はアプリ初回起動時に自動作成されます (最初の管理者は画面で登録します)"

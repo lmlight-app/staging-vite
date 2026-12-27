@@ -30,21 +30,13 @@ ensure_cjk_fonts() {
     fi
 }
 
-if [ -n "$SOFFICE_PATH" ] && [ -x "$SOFFICE_PATH" ]; then
-    echo "[OK] 既にインストール済み: $SOFFICE_PATH"
-    ensure_cjk_fonts
-    exit 0
-fi
-if command -v soffice >/dev/null 2>&1; then
-    echo "[OK] 既にインストール済み: $(command -v soffice)"
-    ensure_cjk_fonts
-    exit 0
-fi
-if [ -x "${TOOLS_DIR}/soffice" ]; then
-    echo "[OK] 既にインストール済み: ${TOOLS_DIR}/soffice"
-    ensure_cjk_fonts
-    exit 0
-fi
+for found in "$SOFFICE_PATH" "$(command -v soffice || true)" "${TOOLS_DIR}/soffice"; do
+    if [ -n "$found" ] && [ -x "$found" ]; then
+        echo "[OK] 既にインストール済み: $found"
+        ensure_cjk_fonts
+        exit 0
+    fi
+done
 
 echo "Office画像化 (LibreOffice) をインストールします (ディスク約400-700MB)..."
 

@@ -147,7 +147,7 @@ done
 
 cat << EOF
 
-[OK] DigitalBase  http://localhost:$PORT   (admin@local / admin123)
+[OK] DigitalBase  http://localhost:$PORT   (register the first administrator on the first screen)
   settings : $INSTALL_DIR/.env
   data     : $INSTALL_DIR/data, postgres-data, hf-cache, stt-model
   license  : put it at $INSTALL_DIR/data/license.lic (or upload it in Admin > License)

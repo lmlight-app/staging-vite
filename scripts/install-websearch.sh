@@ -110,7 +110,7 @@ write_settings() {
 }
 
 install_native() {
-    local dir short uv venv unit_tmp old
+    local dir short uv venv exec_start unit_tmp old
     short="${SEARXNG_VERSION:0:9}"
     dir="$CONF_DIR/searxng-$short"
 
@@ -150,37 +150,37 @@ install_native() {
     as_db_user VIRTUAL_ENV="$venv" UV_HTTP_TIMEOUT=120 UV_HTTP_RETRIES=3 "$uv" pip install --python "$venv/bin/python" \
         -r "$dir/requirements.txt" -r "$dir/requirements-server.txt"
 
+    exec_start="$venv/bin/granian searx.webapp:app"
+    if command -v selinuxenabled > /dev/null 2>&1 && selinuxenabled; then
+        exec_start="/bin/bash -c \"exec $exec_start\""
+    fi
     unit_tmp="$(mktemp)"
-    {
-        echo "[Unit]"
-        echo "Description=DB Web Search (SearXNG)"
-        echo "After=network-online.target"
-        echo "After=db.service"
-        echo "Wants=network-online.target"
-        echo ""
-        echo "[Service]"
-        echo "Type=simple"
-        echo "User=$DB_USER"
-        echo "WorkingDirectory=$dir"
-        if command -v selinuxenabled > /dev/null 2>&1 && selinuxenabled; then
-            echo "ExecStart=/bin/bash -c \"exec $venv/bin/granian searx.webapp:app\""
-        else
-            echo "ExecStart=$venv/bin/granian searx.webapp:app"
-        fi
-        echo "Restart=on-failure"
-        echo "RestartSec=10"
-        echo "Environment=\"PYTHONPATH=$dir\""
-        echo "Environment=PYTHONUNBUFFERED=1"
-        echo "Environment=\"SEARXNG_SETTINGS_PATH=$CONF_DIR/settings.yml\""
-        echo "Environment=GRANIAN_INTERFACE=wsgi"
-        echo "Environment=GRANIAN_HOST=127.0.0.1"
-        echo "Environment=GRANIAN_PORT=$PORT"
-        echo "Environment=GRANIAN_BLOCKING_THREADS=4"
-        echo "SyslogIdentifier=db-websearch"
-        echo ""
-        echo "[Install]"
-        echo "WantedBy=multi-user.target"
-    } > "$unit_tmp"
+    cat > "$unit_tmp" << UNIT
+[Unit]
+Description=DB Web Search (SearXNG)
+After=network-online.target
+After=db.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$DB_USER
+WorkingDirectory=$dir
+ExecStart=$exec_start
+Restart=on-failure
+RestartSec=10
+Environment="PYTHONPATH=$dir"
+Environment=PYTHONUNBUFFERED=1
+Environment="SEARXNG_SETTINGS_PATH=$CONF_DIR/settings.yml"
+Environment=GRANIAN_INTERFACE=wsgi
+Environment=GRANIAN_HOST=127.0.0.1
+Environment=GRANIAN_PORT=$PORT
+Environment=GRANIAN_BLOCKING_THREADS=4
+SyslogIdentifier=db-websearch
+
+[Install]
+WantedBy=multi-user.target
+UNIT
     $SUDO install -o root -g root -m 644 "$unit_tmp" "$UNIT_PATH"
     rm -f "$unit_tmp"
     $SUDO systemctl daemon-reload

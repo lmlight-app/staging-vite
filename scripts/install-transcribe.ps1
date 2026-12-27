@@ -20,32 +20,9 @@ $ModelSizes = @{
     "large"  = "3.0GB"
 }
 
-function Show-Usage {
-    Write-Host "使用方法: install-transcribe.ps1 [モデル名] [-Lang <code>]" -ForegroundColor White
-    Write-Host ""
-    Write-Host "モデル一覧:"
-    Write-Host "  tiny   - 75MB  (デフォルト、軽量・高速)"
-    Write-Host "  base   - 145MB (バランス型)"
-    Write-Host "  small  - 480MB (高精度)"
-    Write-Host "  medium - 1.5GB (高精度・GPU推奨)"
-    Write-Host "  large  - 3.0GB (最高精度・GPU必須、large-v3)"
-    Write-Host ""
-    Write-Host "例:"
-    Write-Host "  .\install-transcribe.ps1                 # tinyモデルをインストール"
-    Write-Host "  .\install-transcribe.ps1 small -Lang ja  # smallモデル + 日本語固定"
-    Write-Host ""
-    Write-Host "リモート実行:"
-    Write-Host '  irm https://raw.githubusercontent.com/lmlight-app/dist_vite/main/scripts/install-transcribe.ps1 | iex'
-    Write-Host '  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/lmlight-app/dist_vite/main/scripts/install-transcribe.ps1))) -ModelName small -Lang ja'
-}
-
-if ($ModelName -eq "large") {
-    $ModelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin"
-    $ModelFile = "$ModelDir\ggml-large-v3.bin"
-} else {
-    $ModelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$ModelName.bin"
-    $ModelFile = "$ModelDir\ggml-$ModelName.bin"
-}
+$GgmlFile = if ($ModelName -eq "large") { "ggml-large-v3.bin" } else { "ggml-$ModelName.bin" }
+$ModelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$GgmlFile"
+$ModelFile = "$ModelDir\$GgmlFile"
 $ModelSize = $ModelSizes[$ModelName]
 
 Write-Host "==========================================" -ForegroundColor Cyan
