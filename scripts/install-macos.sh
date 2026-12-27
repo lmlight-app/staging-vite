@@ -254,11 +254,10 @@ cat >> "$INSTALL_DIR/db" << 'EOF'
 case "$1" in
     start)    "$DB_HOME/start.sh" ;;
     stop)     "$DB_HOME/stop.sh" ;;
-    worker)   shift; cd "$DB_HOME" && exec ./api worker "$@" ;;
     config)   shift; cd "$DB_HOME" && exec ./api config "$@" ;;
     engine)   shift; cd "$DB_HOME" && exec ./api engine "$@" ;;
     version)  cd "$DB_HOME" && exec ./api --version ;;
-    *)        echo "Usage: db {start|stop|worker [--pool NAME]|config list [--all]|engine {install|remove|status}|version}"; exit 1 ;;
+    *)        echo "Usage: db {start|stop|config list [--all]|engine {install|remove|status}|version}"; exit 1 ;;
 esac
 EOF
 chmod +x "$INSTALL_DIR/db"
