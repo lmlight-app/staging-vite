@@ -306,23 +306,35 @@ Judge whether the Document meets the requirements based on the Query and the Ins
 
 JINJA
     $SUDO install -m 644 "$tmp" "$SERVE_DIR/qwen3_reranker.jinja"
+    MODEL_ARGS="--runner pooling --max-model-len 8192 --chat-template \"$SERVE_DIR/qwen3_reranker.jinja\" --hf-overrides '{\"architectures\": [\"Qwen3ForSequenceClassification\"], \"classifier_from_token\": [\"no\", \"yes\"], \"is_original_qwen3_reranker\": true}'"
+    rm -f "$tmp"
+}
+
+# 起動のたびに、この機種で足す引数を本体に聞く (ドライバーが古い時の --attention-backend など。
+# 判断は本体の common/llm/engine/workarounds.py が持つ)。本体が古くてこの口が無い時は何も足さない
+install_serve_script() {
+    local tmp
+    $SUDO mkdir -p "$SERVE_DIR"
+    tmp="$(mktemp)"
     cat > "$tmp" <<SERVE
 #!/bin/bash
-exec "$VENV/bin/vllm" serve "$MODEL" --host 127.0.0.1 --port $PORT --gpu-memory-utilization $GPU_FRACTION \\
-    --runner pooling --max-model-len 8192 --chat-template "$SERVE_DIR/qwen3_reranker.jinja" \\
-    --hf-overrides '{"architectures": ["Qwen3ForSequenceClassification"], "classifier_from_token": ["no", "yes"], "is_original_qwen3_reranker": true}'
+EXTRA=()
+if [ -x "$INSTALL_DIR/api" ]; then
+    OUT="\$("$INSTALL_DIR/api" engine args vllm rerank --python "$VENV/bin/python" 2>/dev/null || true)"
+    [ -n "\$OUT" ] && read -r -a EXTRA <<< "\$OUT"
+fi
+exec "$VENV/bin/vllm" serve "$MODEL" --host 127.0.0.1 --port $PORT --gpu-memory-utilization $GPU_FRACTION $MODEL_ARGS "\${EXTRA[@]}"
 SERVE
     $SUDO install -m 755 "$tmp" "$SERVE_DIR/serve.sh"
     rm -f "$tmp"
 }
 
-SERVE_CMD="$VENV/bin/vllm serve $MODEL --host 127.0.0.1 --port $PORT --gpu-memory-utilization $GPU_FRACTION"
+MODEL_ARGS=""
 if [[ "$MODEL" == Qwen/Qwen3-Reranker-* ]]; then
     install_qwen_files
-    SERVE_CMD="/bin/bash $SERVE_DIR/serve.sh"
-elif command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
-    SERVE_CMD="/bin/bash -c \"exec $SERVE_CMD\""
 fi
+install_serve_script
+SERVE_CMD="/bin/bash $SERVE_DIR/serve.sh"
 
 UNIT_CONTENT="[Unit]
 Description=DB Reranker (vLLM cross-encoder)
