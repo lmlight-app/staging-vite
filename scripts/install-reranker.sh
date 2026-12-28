@@ -118,7 +118,7 @@ sudoers_content() {
     echo "# DigitalBase: db.service の実行ユーザーに補助サーバーの unit の操作だけを許可する"
     printf 'Cmnd_Alias DB_AUX_UNITS = '
     for u in db-reranker.service db-media-image.service db-media-video.service db-tts.service; do
-        for v in start stop restart "enable --now" "disable --now"; do
+        for v in start stop restart reset-failed "enable --now" "disable --now"; do
             [ "$first" -eq 1 ] || printf ', \\\n    '
             printf '%s %s %s' "$sc" "$v" "$u"
             first=0
@@ -341,6 +341,8 @@ Description=DB Reranker (vLLM cross-encoder)
 After=network-online.target
 After=db.service
 Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=4
 
 [Service]
 Type=simple

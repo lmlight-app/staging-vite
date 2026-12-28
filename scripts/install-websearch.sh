@@ -161,6 +161,8 @@ Description=DB Web Search (SearXNG)
 After=network-online.target
 After=db.service
 Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=4
 
 [Service]
 Type=simple
